@@ -42,3 +42,18 @@ jxzygl.zju.edu.cn/zypt/teacher/roomLoan
 ## 4.自动化预约+验证预约成功功能
 - 每周一上午 8:00 提交教室预约，判断标准为提交后“指导老师审核中”
 - 每周一下午 15：00验证是否预约成功，判断标准为“首页-教室借用-普通借用-本人借用记录-借用记录”中该教室的终审状态为“审核通过”，否则为预约失败，相关信息由浏览器发送提醒
+
+## 本地验证
+
+使用 Node.js 22（如已安装 nvm，可运行 `nvm use`）。
+
+```sh
+npm ci
+npx playwright install chromium
+npm run typecheck
+npm test
+```
+
+测试以无头 Chromium 打开本地 HTML，验证教室借用表单、字段和「下一步」按钮可以定位。测试不访问官网或提交申请。
+
+若环境已预装兼容的 Chromium，可以用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/path/to/chromium npm test` 指定其路径。
