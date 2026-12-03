@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8">
+  <title>教室借用（模拟页面）</title>
+  <h1 id="form-title">教室借用</h1>
+  <form aria-labelledby="form-title">
+    <label>联系电话 <input type="tel" name="phone" required></label>
+    <label>借用原因
+      <select name="reason" required>
+        <option value="">请选择</option>
+        <option value="activity">活动</option>
+      </select>
+    </label>
+    <label>详细理由 <textarea name="details" minlength="20" required></textarea></label>
+    <label>借用事项全称 <input name="title" required></label>
+    <button type="button">下一步</button>
+  </form>
+</html>
