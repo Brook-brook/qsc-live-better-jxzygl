@@ -1,0 +1,9 @@
+{
+  "building": "北三教学楼",
+  "room_type": "讲授型",
+  "min_seats": 30,
+  "max_seats": 100,
+  "weekday": 6,
+  "required_periods": [11, 12, 13],
+  "other_colleges_attend": true
+}
