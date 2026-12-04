@@ -1,5 +1,6 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import date
+from random import Random
 
 from .models import BookingRules, Room
 
@@ -21,3 +22,11 @@ def filter_rooms(
             room.available_periods_by_date.get(target_date, ())
         )
     ]
+
+
+def choose_room(candidates: Sequence[Room], *, rng: Random | None = None) -> Room | None:
+    """随机选择一个候选教室。传入带种子的生成器可复现结果。"""
+    if not candidates:
+        return None
+    generator = rng if rng is not None else Random()
+    return generator.choice(candidates)

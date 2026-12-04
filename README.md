@@ -2,7 +2,7 @@
 自动化约例会教室（发现北三座位数30-100的教室都有两个大屏幕适合开例会/内训）
 附官网jxzygl.zju.edu.cn
 
-当前版本（Phase 1）只用本地模拟数据校验预约规则与筛选教室。下列官网流程用于描述业务需求，姓名和电话均为虚构占位示例。
+当前版本（Phase 2）用本地模拟数据校验预约规则、筛选教室并预览申请草稿。下列官网流程用于描述业务需求，姓名和电话均为虚构占位示例。
 
 ## 1. 官网首页教室信息筛选 
 jxzygl.zju.edu.cn/zypt/teacher/roomLoan
@@ -45,9 +45,9 @@ jxzygl.zju.edu.cn/zypt/teacher/roomLoan
 - 计划每周一 08:00 运行预约任务。初期计划仅做演练。人工提交后出现“指导老师审核中”表示仍在审核。
 - 计划每周一 15:00 检查“首页-教室借用-普通借用-本人借用记录-借用记录”。只有终审状态为“审核通过”才算预约成功，后续可增加结果提醒。
 
-**待确认的业务规则**：周一的任务是否对应当周周六。Phase 1 由调用者明确传入日期。
+**待确认的业务规则**：周一的任务是否对应当周周六。当前由调用者明确传入日期。
 
-## Python 后端（Phase 1）
+## Python 后端
 
 安装 Python 3.11 或更新版本，在仓库根目录运行 `python3 --version` 确认版本。后端仅使用 Python 标准库，无需安装第三方包。
 
@@ -78,6 +78,26 @@ rooms = load_rooms("tests_python/fixtures/rooms.json")
 candidates = filter_rooms(rooms, rules, date(2026, 12, 5))
 print([room.room_id for room in candidates])
 PYTHON
+```
+
+### Phase 2：预览申请草稿
+
+在仓库根目录运行。以下示例用固定随机种子 42，从 2026 年 12 月 5 日的三个候选教室中选出 100 座的 `MOCK-100`。
+
+```sh
+PYTHONPATH=src python3 -m qsc_live_better dry-run --date 2026-12-05 --seed 42
+```
+
+- 日期由 `--date` 显式指定。相同候选顺序和随机种子会复现选择结果，省略 `--seed` 时每次独立随机选择。
+- `--rules`、`--rooms` 和 `--activity` 可指定本地 JSON 文件。默认分别读取 `config/default.json`、`tests_python/fixtures/rooms.json` 和 `config/activity.json`。活动文件只使用虚构姓名和电话。
+- 活动全称、联系人、联系电话、借用原因必填，详细理由去除首尾空白后至少 20 个字符。活动配置中的跨学院参加标记须与预约规则一致。
+- 终端显示预约规则、所有候选、选中的教室、完整草稿和字段校验结果。成功退出码为 0，草稿失败为 1。草稿只在终端展示。
+- `activity.py` 负责读取活动文件，`application.py` 负责组合草稿和校验字段，`__main__.py` 负责命令行输入和结果展示。
+
+将日期改为同为周六的 `2026-12-19` 可验证无候选时的失败结果。
+
+```sh
+PYTHONPATH=src python3 -m qsc_live_better dry-run --date 2026-12-19 --seed 42
 ```
 
 ## Node.js 与 Playwright 本地验证
