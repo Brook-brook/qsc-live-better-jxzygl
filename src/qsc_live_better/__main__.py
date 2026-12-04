@@ -10,6 +10,7 @@ from .config import load_booking_rules
 from .models import ApplicationDraft, BookingRules
 from .room_filter import choose_room, filter_rooms
 from .rooms import load_rooms
+from .schedule import BUSINESS_TIMEZONE, get_booking_date
 
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
@@ -18,7 +19,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="教室借用本地模拟工具")
     commands = parser.add_subparsers(dest="command", required=True)
     dry_run = commands.add_parser("dry-run", help="用本地数据预览借用申请")
-    dry_run.add_argument("--date", required=True, help="预约日期，格式 YYYY-MM-DD")
+    dates = dry_run.add_mutually_exclusive_group(required=True)
+    dates.add_argument("--date", help="直接指定预约日期，格式 YYYY-MM-DD")
+    dates.add_argument("--run-date", help="指定北京时间的周一运行日期，自动计算当周周六")
     dry_run.add_argument("--seed", type=int, help="固定随机选择的结果")
     dry_run.add_argument("--rules", type=Path, default=Path("config/default.json"))
     dry_run.add_argument("--rooms", type=Path, default=Path("tests_python/fixtures/rooms.json"))
@@ -26,13 +29,19 @@ def main() -> int:
     args = parser.parse_args()
 
     print("运行模式：DRY RUN")
-    print(f"预约日期：{args.date}")
-    try:
-        target_date = date.fromisoformat(args.date)
-        if target_date.isoformat() != args.date:
-            raise ValueError
-    except ValueError:
-        return _show_result({"target_date": "请输入有效日期，格式为 YYYY-MM-DD"})
+    if args.run_date is not None:
+        print(f"运行日期：{args.run_date}（{BUSINESS_TIMEZONE.key}）")
+        try:
+            target_date = get_booking_date(_parse_date(args.run_date))
+        except ValueError as exc:
+            return _show_result({"run_date": str(exc)})
+        print(f"预约日期：{target_date.isoformat()}")
+    else:
+        print(f"预约日期：{args.date}")
+        try:
+            target_date = _parse_date(args.date)
+        except ValueError as exc:
+            return _show_result({"target_date": str(exc)})
 
     try:
         rules = load_booking_rules(args.rules)
@@ -61,6 +70,17 @@ def main() -> int:
 
     draft = build_application_draft(room, rules, activity, target_date)
     return _show_result(validate_application_draft(draft, rules, candidates), draft)
+
+
+def _parse_date(value: str) -> date:
+    message = "请输入有效日期，格式为 YYYY-MM-DD"
+    try:
+        day = date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(message) from exc
+    if day.isoformat() != value:
+        raise ValueError(message)
+    return day
 
 
 def _show_rules(rules: BookingRules) -> None:
