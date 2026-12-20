@@ -106,12 +106,13 @@ class Desk:
             return self.state()
         if cmd == "save":
             validate(body["data"])
-            if self.get("plan") == "auto":
+            auto_disabled = self.get("plan") == "auto"
+            if auto_disabled:
                 self.save("plan", "off")
                 self.log("活动资料更改，自动提交已关闭")
             self.save("profile", body["data"])
             self.pending = None
-            return dict(msg="活动资料已保存在本机")
+            return dict(msg="活动资料已保存在本机" + ("，自动提交已关闭" if auto_disabled else ""))
         if cmd == "clear":
             self.save("plan", "off")
             self.save("profile", DEFAULT)

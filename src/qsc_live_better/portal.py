@@ -492,10 +492,36 @@ class Portal:
         if header.count() != 1:
             raise Pause("未识别终审状态列，请手动查看借用记录。")
         names = [x.strip() for x in header.locator("th").all_inner_texts()]
-        # Ant Design may split header and body into separate tables.
+        # Ant Design may split the header and body into separate tables. Read only
+        # the columns needed for matching, never copy phone numbers or people.
+        columns = {"教室名称", "开始日期", "结束日期", "借用事项全称", "借用时间",
+                   "初审状态", "终审状态", "撤销状态"}
+        def current_rows():
+            result = []
+            for row in page.locator("tbody tr:visible").all():
+                cells = row.locator("td")
+                if cells.count() != len(names):
+                    continue
+                result.append({name: cells.nth(i).inner_text().strip()
+                               for i, name in enumerate(names) if name in columns})
+            return result
+
         rows = []
-        for row in page.locator("tbody tr:visible").all():
-            values = [x.strip() for x in row.locator("td").all_inner_texts()]
-            if len(values) == len(names):
-                rows.append(dict(zip(names, values)))
-        return rows
+        current = current_rows()
+        for _ in range(20):
+            rows.extend(current)
+            more = page.locator(".ant-pagination-next:not(.ant-pagination-disabled):visible")
+            if not more.count():
+                return rows
+            unique(more, "借用记录下一页").click()
+            for _ in range(30):
+                page.wait_for_timeout(200)
+                if page.locator(".ant-spin-spinning:visible").count():
+                    continue
+                updated = current_rows()
+                if updated and updated != current:
+                    current = updated
+                    break
+            else:
+                raise Pause("借用记录刷新异常，请在官网核对。")
+        raise Pause("借用记录超过读取上限，请在官网核对。")

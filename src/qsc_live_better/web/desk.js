@@ -74,6 +74,8 @@ function reset() {
 function draw() {
   const demo = mode === "demo", day = $("day").value;
   $("headline").textContent = day.replaceAll("-"," / ");
+  $("query").disabled = !$("day").validity.valid;
+  $("manual").disabled = $("query").disabled;
   $("slot").textContent = day+" · 11–13 节";
   $("title").textContent = state.profile.title;
   $("count").textContent = state.profile.count+" 人";
@@ -105,6 +107,7 @@ function draw() {
 }
 async function query(cmd) {
   reset();
+  if (!$("day").validity.valid) return {error:true,msg:"请选择今天或之后的周六。"};
   const r = await api(cmd);
   if (!r.error) { search = r; selected = r.chosen; }
   draw();
