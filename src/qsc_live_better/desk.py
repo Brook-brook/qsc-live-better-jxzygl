@@ -106,6 +106,9 @@ class Desk:
             return self.state()
         if cmd == "save":
             validate(body["data"])
+            if self.get("plan") == "auto":
+                self.save("plan", "off")
+                self.log("活动资料更改，自动提交已关闭")
             self.save("profile", body["data"])
             self.pending = None
             return dict(msg="活动资料已保存在本机")
@@ -121,10 +124,15 @@ class Desk:
             return dict(msg="已删除本机登录会话与人员资料，保留防重复记录")
         if cmd == "plan":
             mode = body["plan"]
-            if mode not in ("off", "demo", "live"):
+            if mode == "auto":
+                validate(self.get("profile", DEFAULT))
+                if body.get("authorize") != "确认每周自动提交":
+                    raise Pause("未确认每周自动提交，计划未更改。")
+            if mode not in ("off", "demo", "live", "auto"):
                 raise Pause("未知计划。")
             self.save("plan", mode)
             return dict(msg={"off": "定时任务已关闭", "demo": "已启用每周演练",
+                             "auto": "已授权每周自动提交，请确保学校会话有效",
                              "live": "已启用周一查房与审核检查，提交需手动确认"}[mode])
         if cmd == "vpn":
             self.portal.open(VPN + "/")
@@ -222,6 +230,25 @@ class Desk:
         return out
 
     def tick(self, instant):
+        before = self.db.execute("SELECT max(id) FROM events").fetchone()[0]
+        self._tick(instant)
+        last = self.db.execute("SELECT id,msg FROM events ORDER BY id DESC LIMIT 1").fetchone()
+        if last and last["id"] != before:
+            print("定时任务 ·", last["msg"], flush=True)
+            self.notify()
+
+    def notify(self):
+        import sys
+        import subprocess
+        if sys.platform == "darwin" and not self.portal.headless:
+            try:
+                subprocess.run(["/usr/bin/osascript", "-e",
+                    'display notification "定时任务有新结果，请查看运行记录" with title "求是潮 · 教室预约"'],
+                    capture_output=True, timeout=4)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    def _tick(self, instant):
         plan = self.get("plan", "off")
         if plan == "off" or instant.weekday() != 0 or instant.hour not in (8, 15):
             return
@@ -231,16 +258,45 @@ class Desk:
             if not self.db.execute("INSERT OR IGNORE INTO jobs VALUES(?)", (key,)).rowcount:
                 return
         if instant.hour == 15:
-            if plan == "live" and self.record(day):
+            if plan in ("live", "auto") and self.record(day):
                 self.run("history", {"day": str(day)})
             else:
                 self.log("15:00 · 本周无待查的真实申请")
             return
+        if self.pending and time.monotonic()-self.pending[4] > 900:
+            self.pending = None
         if self.pending or self.record(day):
             self.log("有待处理的申请，跳过自动查询")
+            return
+        if plan == "auto":
+            try:
+                self.scheduled_booking(str(day))
+            except Pause as exc:
+                self.log(str(exc))
+            except Exception:
+                self.log("自动预约中止，请核对登录状态与学校记录，勿重复提交")
             return
         if plan == "live" and self.run("login", {}).get("error"):
             return
         result = self.run(plan, {"day": str(day)})
         if result.get("chosen") and plan == "demo":
             self.run("prepare", dict(day=str(day), key=result["key"], room=result["chosen"]))
+
+    def scheduled_booking(self, day):
+        # Called only by tick after an explicitly authorized plan and a durable job claim.
+        data = self.get("profile", DEFAULT)
+        validate(data)
+        self.portal.check_conflicts(day)
+        self.portal.open()
+        found = self.run("live", {"day": day})
+        if not found.get("chosen"):
+            return
+        room = found["chosen"]
+        first = self.run("prepare", dict(day=day, key=found["key"], room=room))
+        if first.get("action") != "advance":
+            return
+        second = self.run("advance", dict(day=day, token=first["token"]))
+        if second.get("action") != "submit":
+            return
+        self.portal.verify_activity(data, room, day)
+        self.run("submit", dict(day=day, token=second["token"]))

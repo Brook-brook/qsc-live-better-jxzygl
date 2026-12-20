@@ -341,6 +341,7 @@ class Portal:
 
     def prepare(self, rid, seats, data):
         self.stage = "填写借用信息"
+        self.prepared_room = rid
         if not self.page or not trusted(self.page, JX):
             raise Pause("教室借用页已关闭或登录失效。")
         if self.room_pages:
@@ -372,6 +373,8 @@ class Portal:
         self.stage = "打开活动申请"
         if not self.page or not trusted(self.page, JX):
             raise Pause("请返回学校借用页核对。")
+        if any(trusted(p, ONE) and "/form/" in p.url for p in self.ctx.pages):
+            raise Pause("已有活动表单窗口，请核对已有申请。")
         old = set(self.ctx.pages)
         button(self.page, "下一步").click()
         for _ in range(60):
@@ -392,6 +395,11 @@ class Portal:
         self.stage = "填写活动信息"
         page = self.form()
         page.get_by_text(exact("提交")).first.wait_for(timeout=12000)
+        if self.room_pages:
+            visible = page.locator("body").inner_text() + " " + page.locator(
+                "input:visible,textarea:visible").evaluate_all("els=>els.map(e=>e.value).join(' ')")
+            if self.day not in visible or self.prepared_room not in visible:
+                raise Pause("无法匹配活动页的日期或教室，请在学校窗口核对后手动填表。")
         for key, code, label in ROLES:
             self.stage = "选择" + label
             fields = controls(page, label, code)
@@ -434,7 +442,45 @@ class Portal:
         button(page, "提交").click()
         page.get_by_text(re.compile("提交成功|申请成功|办理成功")).first.wait_for(timeout=10000)
 
+    def verify_activity(self, data, room, day):
+        """Scheduled submissions require all displayed values and exact time evidence."""
+        page = self.form()
+        visible = page.locator("body").inner_text() + " " + page.locator(
+            "input:visible,textarea:visible,select:visible").evaluate_all(
+            "els=>els.map(e=>e.selectedOptions?.[0]?.text || e.value).join(' ')")
+        if not all(v in visible for v in [room, day, data["title"], data["phone"], data["details"]]):
+            raise Pause("活动页的教室、日期或借用信息无法完整确认，已停止自动提交。")
+        if not re.search(re.escape(day) + r"\s*~\s*" + re.escape(day) + r"\s*[(（]第11-13节[)）]", visible):
+            raise Pause("无法精确核对活动时段，已停止自动提交。")
+        for key, code, label in ROLES:
+            for suffix, name in (("", ""), ("SZXY", "Dept"), ("SJHM", "Phone")):
+                fields = controls(page, label + "自动核对", code+suffix)
+                if len(fields) != 1 or fields[0].evaluate(
+                    "e=>(e.selectedOptions?.[0]?.text || e.value).trim()") != data[key+name]:
+                    raise Pause(f"{label}信息无法核实，已停止自动提交。")
+        for code, answer in (("SFQTXY", "1"), ("SFXWRY", "2"), ("SFGAT", "2"), ("SFYWJ", "2")):
+            if page.locator(f'input[name="field{code}"][value="{answer}"]:checked').count() != 1:
+                raise Pause("无法核实参加范围，已停止自动提交。")
+        for code, key in (("QTXYRS", "count"), ("QTXYSJXY", "college")):
+            if unique(page.locator(f'#field{code},[name="field{code}"]'), "参与情况").input_value() != data[key]:
+                raise Pause("参与信息不一致，已停止自动提交。")
+
     def history(self, day, room, title):
+        return check_review(self.records(), day, room, title)
+
+    def check_conflicts(self, day):
+        rows = self.records()
+        totals = self.page.get_by_text(re.compile(r"^共\s*\d+\s*条$"))
+        counts = [int(re.search(r"\d+", x.inner_text())[0]) for x in totals.all() if x.is_visible()]
+        if counts != [len(rows)] or not rows:
+            raise Pause("无法核实全部借用记录，请改为人工核对。")
+        for row in rows:
+            if not all(row.get(k) for k in ("开始日期", "结束日期", "撤销状态")):
+                raise Pause("借用记录字段不完整，无法自动核对。")
+            if row["开始日期"] <= day <= row["结束日期"] and row["撤销状态"] != "已撤销":
+                raise Pause("学校已有当日借用记录，未重复申请。")
+
+    def records(self):
         self.stage = "查询本人借用记录"
         self.open(self.loan_url)
         page = self.page
@@ -452,4 +498,4 @@ class Portal:
             values = [x.strip() for x in row.locator("td").all_inner_texts()]
             if len(values) == len(names):
                 rows.append(dict(zip(names, values)))
-        return check_review(rows, day, room, title)
+        return rows

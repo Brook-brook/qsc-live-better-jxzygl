@@ -119,3 +119,32 @@ class DeskTest(unittest.TestCase):
         self.assertFalse(trusted(Mock(url=proxy+"/zypt/teacher/roomLoan"), ONE))
         self.assertFalse(trusted(Mock(url=proxy+"/login"), JX))
         self.assertFalse(trusted(Mock(url=JX+".example.org"), JX))
+
+    def test_automatic_requires_authorization(self):
+        self.call("save", data=PROFILE)
+        self.assertTrue(self.call("plan", plan="auto")["error"])
+        self.desk.tick(MON)
+        self.portal.submit.assert_not_called()
+        self.call("plan", plan="auto", authorize="确认每周自动提交")
+        self.desk.tick(MON)
+        self.desk.tick(MON)
+        self.portal.check_conflicts.assert_called_once_with(DAY)
+        self.portal.verify_activity.assert_called_once()
+        self.portal.submit.assert_called_once_with(DAY, "北三 302")
+        self.call("save", data=PROFILE)
+        self.assertEqual(self.desk.state()["plan"], "off")
+
+    def test_conflict_stops_before_preparing(self):
+        self.call("save", data=PROFILE)
+        self.call("plan", plan="auto", authorize="确认每周自动提交")
+        self.portal.check_conflicts.side_effect = Pause("同日已有申请")
+        self.desk.tick(MON)
+        self.portal.prepare.assert_not_called()
+
+    def test_automatic_fails_closed(self):
+        self.call("save", data=PROFILE)
+        self.call("plan", plan="auto", authorize="确认每周自动提交")
+        self.portal.verify_activity.side_effect = Pause("信息不符")
+        self.desk.tick(MON)
+        self.portal.submit.assert_not_called()
+        self.assertIsNotNone(self.desk.record(DAY))

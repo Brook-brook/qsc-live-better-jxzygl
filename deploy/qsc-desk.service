@@ -1,0 +1,17 @@
+[Unit]
+Description=QSC classroom desk (local access only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/qsc-live-better-jxzygl
+Environment=PYTHONPATH=src
+ExecStart=%h/qsc-live-better-jxzygl/.venv/bin/python -m qsc_live_better.server --headless
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

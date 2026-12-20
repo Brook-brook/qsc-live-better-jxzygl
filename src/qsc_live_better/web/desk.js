@@ -177,12 +177,14 @@ $("profile").onsubmit=e=>{
   e.preventDefault();
   task(async()=>{
     const r=await api("save",{data:Object.fromEntries(new FormData(e.target))});
-    if(!r.error){state=await api("state");offer=null;$("next").hidden=true;draw();tab("home");}
+    if(!r.error){state=await api("state");$("plan").value=state.plan;offer=null;$("next").hidden=true;draw();tab("home");}
     return r;
   });
 };
 $("plan").onchange=()=>task(async()=>{
-  const r=await api("plan",{plan:$("plan").value});
+  const plan=$("plan").value;
+  const authorize=plan==="auto" ? prompt("每周一 08:00 将使用已保存的活动资料，随机选择当周六北三教学楼讲授型教室（30–100 座）第 11–13 节，向学校提交真实申请。请先完成一次人工验证。输入「确认每周自动提交」授权，取消则不启用。") : "";
+  const r=await api("plan",{plan,authorize});
   if(r.error) $("plan").value=state.plan;
   else state.plan=$("plan").value;
   return r;
