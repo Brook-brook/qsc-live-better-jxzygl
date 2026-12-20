@@ -95,8 +95,16 @@ class BrowserTest(unittest.TestCase):
                 portal.close()
 
     def test_infoplus_duplicates_and_select2(self):
+        self.exercise_infoplus(False)
+
+    def test_infoplus_full_labels_and_resume(self):
+        self.exercise_infoplus(True)
+
+    def exercise_infoplus(self, full_labels):
         address = ONE+"/infoplus/form/123/render?theme=standard"
         html = f"""
+            <p>{PROFILE["title"]} {PROFILE["details"]} {PROFILE["phone"]}</p>
+            <p>{DAY} ~ {DAY} (第11-13节)</p>
             <div hidden><a class="command_button_content">提交</a></div>
             <div hidden><a>提交</a></div><p>紫金港北3-101 {DAY} 第11-13节</p>
             <a class="command_button_content" onclick="this.innerText='提交成功'"><nobr>提交</nobr></a>
@@ -108,8 +116,25 @@ class BrowserTest(unittest.TestCase):
               menu.innerHTML='<input class="select2-search__field"><div class="select2-results__option"></div>';
               document.body.appendChild(menu);
               const opt=menu.lastElementChild;
-              menu.firstChild.oninput=e=>opt.textContent=e.target.value+' ('+field.dataset.dept+')';
-              opt.onclick=()=>{{field.add(new Option(menu.firstChild.value,'id',true,true));menu.remove()}};
+              const full = {str(full_labels).lower()};
+              box.dataset.opens=String(Number(box.dataset.opens||0)+1);
+              menu.firstChild.oninput=e=>{{
+                if(!full){{opt.textContent=e.target.value+' ('+field.dataset.dept+')';return}}
+                opt.classList.add("loading-results");
+                opt.textContent="搜索中";
+                setTimeout(()=>{{
+                  opt.classList.remove("loading-results");
+                  opt.innerHTML='<em>'+e.target.value+'</em>（'+field.dataset.dept+'）';
+                  const extra=opt.cloneNode(true);
+                  extra.textContent=e.target.value+'乙（'+field.dataset.dept+'）';
+                  opt.before(extra);
+                }},250);
+              }};
+              opt.onclick=()=>{{
+                const text=full?opt.textContent:menu.firstChild.value;
+                menu.remove();
+                setTimeout(()=>field.add(new Option(text,'id',true,true)),full?300:0);
+              }};
             }}
             </script>"""
         for key, code, _ in ROLES:
@@ -136,6 +161,11 @@ class BrowserTest(unittest.TestCase):
                 self.assertTrue(page.locator('[name="radioList-fieldSFQTXY"][value="1"]').is_checked())
                 self.assertEqual(page.locator('[name="fieldHDFZR"]').input_value(), "id")
                 self.assertEqual(page.locator('[name="fieldQTXYSJXY"]').input_value(), PROFILE["college"])
+                if full_labels:
+                    portal.activity(PROFILE)
+                    self.assertEqual(page.get_by_role("combobox").evaluate_all(
+                        "els=>els.filter(e=>e.dataset.opens).map(e=>e.dataset.opens)"), ["1"]*3)
+                    portal.verify_activity(PROFILE, "紫金港北3-101", DAY)
                 self.assertEqual(page.locator(".command_button_content:visible").inner_text(), "提交")
                 portal.submit(DAY, "紫金港北3-101")
             finally:

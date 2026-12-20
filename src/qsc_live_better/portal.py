@@ -262,47 +262,121 @@ def activity_radio(page, code, answer):
     )
 
 
+def compact(text):
+    """Normalize the two bracket styles and formatting whitespace used by InfoPlus."""
+    return re.sub(r"[\s\u200b\ufeff]+", "", text).replace("（", "(").replace("）", ")")
+
+
+def person_parts(text):
+    name, sep, rest = compact(text).partition("(")
+    if sep and rest.endswith(")"):
+        return name, rest[:-1]
+    return compact(text), ""
+
+
+def person_matches(text, name, department):
+    actual, unit = person_parts(text)
+    return bool(actual) and actual == compact(name) and (not unit or unit == compact(department))
+
+
+def option_index(texts, value, label, department=None):
+    """Match complete labels, never prefixes or substrings of another name."""
+    if department:
+        people = [person_parts(text) for text in texts]
+        same = [i for i, (name, _) in enumerate(people) if name == compact(value)]
+        matches = [i for i in same if people[i][1] == compact(department)]
+        if not matches and len(same) == 1 and not people[same[0]][1]:
+            return same[0]
+        if same and not matches:
+            raise Pause(f"{label}姓名匹配，但所在单位不符或缺失，请核对活动资料。")
+    else:
+        matches = [i for i, text in enumerate(texts) if compact(text) == compact(value)]
+    if not matches:
+        raise Pause(f"{label}的候选中没有完整匹配项，请手动核对。")
+    if len(matches) != 1:
+        raise Pause(f"{label}有多个相同匹配项，请手选后继续。")
+    return matches[0]
+
+
+def choose_result(options, value, label, department=None, panel=None):
+    """Wait through Select2's delayed search, loading rows and list replacement."""
+    previous = None
+    stable = 0
+    for _ in range(50):
+        options.page.wait_for_timeout(160)
+        busy = panel is not None and panel.locator(
+            ".loading-results:visible,[aria-busy=true]:visible"
+        ).count()
+        texts = [] if busy else options.all_inner_texts()
+        stable = stable + 1 if texts and texts == previous else 0
+        previous = texts
+        if stable < 3:
+            continue
+        try:
+            index = option_index(texts, value, label, department)
+        except Pause:
+            # A stale result can still be on screen while the network request starts.
+            if stable < 8:
+                continue
+            raise
+        if panel is not None and panel.locator(".select2-results__option--load-more:visible").count():
+            raise Pause(f"{label}搜索结果还有下一页，请手选后继续。")
+        if texts != options.all_inner_texts():
+            stable = 0
+            continue
+        options.nth(index).click()
+        return
+    raise Pause(f"{label}未收到稳定的候选列表，请核对学校窗口的搜索结果。")
+
+
 def select_info(field, value, label, department=None):
-    """Select2 keeps the account ID in the underlying select, not the person's name."""
+    """Use visible option labels, not the account ID stored in select.value."""
     page = field.page
-    def current():
-        return field.evaluate("e => (e.selectedOptions[0]?.textContent || '').trim()")
-    if current() == value:
+
+    def selected():
+        text = field.evaluate("e => (e.selectedOptions[0]?.textContent || '').trim()")
+        return person_matches(text, value, department) if department else compact(text) == compact(value)
+
+    if selected():
         return
     if "select2-hidden-accessible" not in (field.get_attribute("class") or ""):
         if department:
             raise Pause(f"请在学校窗口手动选择{label}，核对单位后继续。")
         put(field, value)
         return
+
     widget = field.locator("xpath=following-sibling::span[1]").get_by_role("combobox")
-    widget.click()
     panel = page.locator(".select2-dropdown:visible")
+    operation = "打开下拉框"
     try:
+        widget.click()
         panel.wait_for(timeout=5000)
+        operation = "输入搜索词"
         search = panel.locator("input.select2-search__field:visible")
         if search.count():
-            search.fill(value)
+            search.fill(value.strip())
+            # Some InfoPlus widgets listen to keyup rather than input.
+            search.dispatch_event("keyup", {"key": value.strip()[-1]})
         options = panel.locator(
-            ".select2-results__option:visible:not(.loading-results):not([aria-disabled=true])"
+            ".select2-results__option:visible:not(.loading-results):not(.select2-results__message)"
+            ":not(.select2-results__option--load-more):not([aria-disabled=true]):not([role=group])"
         )
-        if department:
-            # A name alone cannot distinguish people with the same name.
-            person = re.compile(r"(?<![\u3400-\u9fffA-Za-z])" + re.escape(value)
-                                + r"(?![\u3400-\u9fffA-Za-z])")
-            matches = options.filter(has_text=person).filter(has_text=department)
-        else:
-            matches = options.filter(has_text=exact(value))
-        matches.first.wait_for(timeout=6000)
-        if matches.count() != 1 or panel.locator(".select2-results__option--load-more:visible").count():
-            raise Pause("匹配不唯一。")
-        matches.click()
-        panel.wait_for(state="hidden")
-        if value not in current():
-            raise Pause("未选中。")
+        operation = "读取或点击候选项"
+        choose_result(options, value, label, department, panel)
+        operation = "等待学校页面确认选择"
+        panel.wait_for(state="hidden", timeout=5000)
+        for _ in range(20):
+            if selected():
+                return
+            page.wait_for_timeout(150)
+        raise Pause(f"{label}已点击，但页面未回填对应选项，请核对后继续。")
+    except Pause:
+        raise
     except Exception as exc:
+        raise Pause(f"{label}在「{operation}」时出错（{type(exc).__name__}），请核对后继续。") from exc
+    finally:
         if panel.count():
             page.keyboard.press("Escape")
-        raise Pause(f"无法唯一匹配{label}，请在学校窗口手动选择并核对所在单位，再点「继续填表」。") from exc
 
 
 def submit_control(page):
@@ -482,12 +556,11 @@ class Portal:
                 raise Pause("请在学校表单核对" + label + "。")
             if fields[0].evaluate("e=>e.tagName") == "SELECT":
                 select_info(fields[0], data[key], label, data[key+"Dept"])
-            elif fields[0].input_value().strip() != data[key]:
+            elif not person_matches(fields[0].input_value(), data[key], data[key+"Dept"]):
                 fields[0].fill(data[key])
                 page.wait_for_timeout(700)
                 choices = page.locator('.ui-menu-item:visible,[role=option]:visible,.select2-results__option:visible')
-                match = choices.filter(has_text=data[key]).filter(has_text=data[key+"Dept"])
-                unique(match, label + "及所在单位").click()
+                choose_result(choices, data[key], label, data[key+"Dept"])
             self.stage = "填写" + label + "所在单位"
             units = controls(page, label+"所在单位", code+"SZXY")
             if len(units) == 1:
@@ -542,8 +615,14 @@ class Portal:
         for key, code, label in ROLES:
             for suffix, name in (("", ""), ("SZXY", "Dept"), ("SJHM", "Phone")):
                 fields = controls(page, label + "自动核对", code+suffix)
-                if len(fields) != 1 or fields[0].evaluate(
-                    "e=>(e.selectedOptions?.[0]?.text || e.value).trim()") != data[key+name]:
+                if len(fields) != 1:
+                    raise Pause(f"{label}信息无法核实，已停止自动提交。")
+                shown = fields[0].evaluate("e=>(e.selectedOptions?.[0]?.text || e.value).trim()")
+                if not suffix:
+                    valid = person_matches(shown, data[key], data[key+"Dept"])
+                else:
+                    valid = compact(shown) == compact(data[key+name])
+                if not valid:
                     raise Pause(f"{label}信息无法核实，已停止自动提交。")
         for code, answer in (("SFQTXY", "1"), ("SFXWRY", "2"), ("SFGAT", "2"), ("SFYWJ", "2")):
             radio = activity_radio(page, code, answer)
