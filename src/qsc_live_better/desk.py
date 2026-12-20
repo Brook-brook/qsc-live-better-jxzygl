@@ -140,7 +140,7 @@ class Desk:
             return dict(msg="请在新窗口登录 WebVPN 并进入教室借用页，再返回这里查询")
         if cmd == "login":
             self.portal.open()
-            return dict(msg="请在独立窗口完成统一认证，然后回到此处查询")
+            return dict(msg="请在工作台新开的 Chromium 中登录。日常 Chrome 的登录状态不共享。")
         day = date.fromisoformat(body["day"])
         if day.isoweekday() != 6:
             raise Pause("请选择周六。")

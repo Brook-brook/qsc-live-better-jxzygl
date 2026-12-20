@@ -1,6 +1,7 @@
 """Browser adapter. Keep all Playwright objects on the server's single worker."""
 import os
 import re
+import time
 from urllib.parse import urlsplit
 
 JX = "https://jxzygl.zju.edu.cn"
@@ -95,16 +96,85 @@ def fill(page, label, *values, select=False, code=""):
         put(field, value, select)
 
 
+class QueryTimeout(Pause):
+    """Only the read-only room search may be retried."""
+
+
+def query_button(page):
+    return page.get_by_role("button", name=exact("查询"))
+
+
+def wait_query(page, timeout=18):
+    """Observe rendered room results, including cached responses without XHR."""
+    busy = page.locator(".ant-spin-spinning:visible,.el-loading-mask:visible")
+    results = page.locator(".cards .card p.title:visible,tbody tr:visible").filter(
+        has_text=re.compile("座位数|北三|北3|借用"))
+    empty = page.get_by_text(re.compile(r"^\s*(?:共\s*0\s*条|暂无数据|没有符合.*|无可用教室)\s*$"))
+    previous = results.all_inner_texts()
+    old_first = results.first.element_handle() if previous else None
+    seen_busy = False
+    pending, succeeded = set(), set()
+
+    def started(request):
+        if request.resource_type in ("xhr", "fetch") and (trusted(request, JX) or trusted(request, VPN)):
+            pending.add(request)
+
+    def finished(request):
+        if request in pending:
+            pending.remove(request)
+            response = request.response()
+            if response and response.ok:
+                succeeded.add(request)
+
+    def failed(request):
+        pending.discard(request)
+
+    listeners = (("request", started), ("requestfinished", finished), ("requestfailed", failed))
+    for event, handler in listeners:
+        page.on(event, handler)
+    try:
+        query_button(page).click(timeout=8000)
+        deadline = time.monotonic() + timeout
+        stable, last = 0, None
+        while time.monotonic() < deadline:
+            page.wait_for_timeout(160)
+            require_session(page)
+            if busy.count():
+                seen_busy = True
+                stable = 0
+                continue
+            current = results.all_inner_texts()
+            is_empty = not current and any(e.is_visible() for e in empty.all())
+            refreshed = current != previous or (old_first is not None and not old_first.evaluate("e=>e.isConnected"))
+            # If the same rows were reused, require a completed query cycle as well.
+            complete = bool(succeeded) and not pending
+            if not (current or is_empty) or not (refreshed or complete or (seen_busy and not pending)):
+                stable = 0
+                continue
+            stable = stable + 1 if current == last else 1
+            last = current
+            if stable >= (5 if is_empty or not refreshed else 3):
+                return
+        raise QueryTimeout("学校页面尚未显示本次查询结果")
+    finally:
+        for event, handler in listeners:
+            page.remove_listener(event, handler)
+        if old_first is not None:
+            old_first.dispose()
+
+
 def choose_ant(field, value):
     page = field.page
     match = re.compile(r"^\s*" + re.escape(value) + r"(?:教室)?\s*$")
     selector = field.locator("xpath=ancestor::div[contains(@class,'ant-select-selector')][1]")
     if selector.locator(".ant-select-selection-item").filter(has_text=match).count():
         return
-    selector.click()
+    if field.get_attribute("aria-expanded") != "true":
+        selector.click(timeout=7000)
     panel = page.locator(".ant-select-dropdown:visible").last
-    panel.wait_for()
+    panel.wait_for(timeout=8000)
     panel.hover()
+    panel.locator(".ant-select-item-option:visible").first.wait_for(timeout=8000)
     for delta in [-1800] + [185]*14:
         options = panel.locator(".ant-select-item-option:visible").filter(has_text=match)
         if options.count():
@@ -124,7 +194,8 @@ def set_time(page, day):
         for _ in range(2):
             calendar = page.locator(".ant-picker-dropdown:visible").last
             cell = calendar.locator(f'td.ant-picker-cell-in-view[title="{day}"]:visible')
-            if not cell.count() or "disabled" in (cell.first.get_attribute("class") or ""):
+            cell.first.wait_for(timeout=5000)
+            if "disabled" in (cell.first.get_attribute("class") or ""):
                 raise Pause("校历中未找到可选的目标日，请手动指定周六起止日期。")
             cell.first.click()
         start.press("Tab")
@@ -170,13 +241,14 @@ def goto_page(page, number):
     if not link.count() and number > 1:
         link = pager.locator(".ant-pagination-next")
     unique(link, f"第 {number} 页").click()
-    for _ in range(40):
-        page.wait_for_timeout(150)
+    for _ in range(75):
+        page.wait_for_timeout(170)
+        require_session(page)
         if (pager.locator(".ant-pagination-item-active").inner_text().strip() == str(number)
                 and cards.count() and cards.all_inner_texts() != previous
                 and not page.locator(".ant-spin-spinning:visible").count()):
             return
-    raise Pause("分页刷新未完成，请手动查房后读取当前页。")
+    raise QueryTimeout("分页刷新未完成")
 
 
 def collect_cards(page, manual):
@@ -304,6 +376,7 @@ def choose_result(options, value, label, department=None, panel=None):
     stable = 0
     for _ in range(50):
         options.page.wait_for_timeout(160)
+        require_session(options.page)
         busy = panel is not None and panel.locator(
             ".loading-results:visible,[aria-busy=true]:visible"
         ).count()
@@ -329,6 +402,83 @@ def choose_result(options, value, label, department=None, panel=None):
     raise Pause(f"{label}未收到稳定的候选列表，请核对学校窗口的搜索结果。")
 
 
+def session_expired(page):
+    dialogs = page.locator(
+        ".overlay.active:visible,.dialog_body:visible,[role=dialog]:visible,"
+        ".ant-modal:visible,.ant-message:visible,.el-message-box:visible"
+    )
+    return bool(dialogs.filter(has_text=re.compile(
+        r"login has timed out|session (?:has )?expired|relogin|"
+        r"(?:登录|登陆|会话).{0,8}(?:超时|失效|过期)|重新(?:登录|登陆)", re.I
+    )).count())
+
+
+def require_session(page):
+    if session_expired(page) or urlsplit(page.url).hostname == "zjuam.zju.edu.cn":
+        raise Pause("工作台的独立 Chromium 登录已过期，请在该窗口重新登录后继续。未保存时不要刷新。")
+
+
+def widget_open(field):
+    return field.locator("xpath=following-sibling::span[1]").locator('[aria-expanded="true"]').count() > 0
+
+
+def open_combo(field, panel, label):
+    """Prefer the rendered control. Never toggle an already-open Select2 closed."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    page = field.page
+    require_session(page)
+    wrapper = field.locator("xpath=following-sibling::span[1]")
+    widget = wrapper.locator(".select2-selection:visible,[role=combobox]:visible").first
+    try:
+        widget.wait_for(timeout=8000)
+    except PlaywrightTimeout as exc:
+        require_session(page)
+        raise Pause(f"{label}选择框未显示，请确认工作台独立窗口内的表单可编辑。") from exc
+    for attempt in range(2):
+        require_session(page)
+        if widget.get_attribute("aria-expanded") == "true" and panel.count():
+            return
+        target = widget.locator(".select2-selection__arrow:visible")
+        try:
+            if widget.get_attribute("aria-expanded") != "true":
+                if panel.count():
+                    raise Pause(f"请先关闭其他下拉菜单，再继续选择{label}。")
+                if attempt and target.count():
+                    target.first.click(timeout=4500)
+                else:
+                    widget.click(timeout=5000)
+            panel.wait_for(timeout=4000)
+            require_session(page)
+            return
+        except PlaywrightTimeout:
+            require_session(page)
+            if panel.count() and widget.get_attribute("aria-expanded") != "false":
+                return
+            if attempt:
+                covered = widget.evaluate("""el => {
+                    const r = el.getBoundingClientRect();
+                    const center = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
+                    return center && !el.contains(center);
+                }""")
+                if covered:
+                    raise Pause(f"{label}被遮挡，请先处理工作台独立窗口中的遮罩或弹窗。")
+                raise Pause(f"{label}菜单未展开，请在工作台独立窗口手动展开后点「继续填表」。")
+            page.wait_for_timeout(350)
+
+
+def ready_option(options, value, label, department):
+    # Some forms preload a short list. Do not clear it by typing a new query.
+    texts = options.all_inner_texts()
+    if not texts:
+        return False
+    try:
+        option_index(texts, value, label, department)
+        return True
+    except Pause:
+        return False
+
+
 def select_info(field, value, label, department=None):
     """Use visible option labels, not the account ID stored in select.value."""
     page = field.page
@@ -337,6 +487,7 @@ def select_info(field, value, label, department=None):
         text = field.evaluate("e => (e.selectedOptions[0]?.textContent || '').trim()")
         return person_matches(text, value, department) if department else compact(text) == compact(value)
 
+    require_session(page)
     if selected():
         return
     if "select2-hidden-accessible" not in (field.get_attribute("class") or ""):
@@ -345,22 +496,25 @@ def select_info(field, value, label, department=None):
         put(field, value)
         return
 
-    widget = field.locator("xpath=following-sibling::span[1]").get_by_role("combobox")
     panel = page.locator(".select2-dropdown:visible")
     operation = "打开下拉框"
     try:
-        widget.click()
-        panel.wait_for(timeout=5000)
-        operation = "输入搜索词"
+        open_combo(field, panel, label)
+        operation = "读取现有候选"
         search = panel.locator("input.select2-search__field:visible")
-        if search.count():
-            search.fill(value.strip())
-            # Some InfoPlus widgets listen to keyup rather than input.
-            search.dispatch_event("keyup", {"key": value.strip()[-1]})
         options = panel.locator(
             ".select2-results__option:visible:not(.loading-results):not(.select2-results__message)"
             ":not(.select2-results__option--load-more):not([aria-disabled=true]):not([role=group])"
         )
+        for _ in range(5):
+            require_session(page)
+            if options.count():
+                break
+            page.wait_for_timeout(100)
+        if not ready_option(options, value, label, department) and search.count():
+            operation = "输入搜索词"
+            search.fill(value.strip())
+            search.dispatch_event("keyup", {"key": value.strip()[-1]})
         operation = "读取或点击候选项"
         choose_result(options, value, label, department, panel)
         operation = "等待学校页面确认选择"
@@ -373,9 +527,10 @@ def select_info(field, value, label, department=None):
     except Pause:
         raise
     except Exception as exc:
+        require_session(page)
         raise Pause(f"{label}在「{operation}」时出错（{type(exc).__name__}），请核对后继续。") from exc
     finally:
-        if panel.count():
+        if panel.count() and widget_open(field) and not session_expired(page):
             page.keyboard.press("Escape")
 
 
@@ -428,27 +583,52 @@ class Portal:
         return pages[-1]
 
     def search(self, day, manual=False):
-        self.stage = "查询教室"
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+        self.stage = "定位教室借用窗口"
         page = self.current(JX)
+        page.bring_to_front()
         self.room_pages = {}
         self.day = day
-        if not manual:
-            page.get_by_text(exact("查询")).first.wait_for(timeout=8000)
-            fill(page, "教学楼", "北三教学楼", select=True)
-            fill(page, "教室类型", "讲授型", select=True)
-            fill(page, "座位数", 30, 100)
-            if page.locator(".jc-box button:visible").count():
-                set_time(page, day)
-                verify_time(page, day)
-            else:
-                fill(page, "起止时间|日期范围|借用日期", day, day)
-                fill(page, "节次", 11, 13, select=True)
-            with page.expect_response(lambda r: (trusted(r, JX) or trusted(r, VPN)) and r.request.resource_type in
-                                      ("fetch", "xhr") and r.status == 200, timeout=10000) as response:
-                button(page, "查询").click()
-            response.value.finished()
-            page.wait_for_timeout(500)
-            page.locator(".el-loading-mask:visible").first.wait_for(state="hidden")
+        for attempt in range(2):
+            require_session(page)
+            try:
+                if not manual:
+                    self._query(page, day)
+                return self._read_results(page, day, manual)
+            except (PlaywrightTimeout, QueryTimeout) as exc:
+                require_session(page)
+                if manual or attempt or not trusted(page, JX):
+                    suffix = "已自动重试一次。" if attempt else ""
+                    raise Pause(f"「{self.stage}」超时。{suffix}请在学校窗口核对条件后读取当前页。") from exc
+                # No borrowing, navigation or form submission is retried.
+                if page.locator(".ant-select-dropdown:visible,.ant-picker-dropdown:visible").count():
+                    page.keyboard.press("Escape")
+                page.wait_for_timeout(900)
+
+    def _query(self, page, day):
+        self.stage = "等待查房页面就绪"
+        query_button(page).first.wait_for(timeout=15000)
+        page.locator(".ant-spin-spinning:visible,.el-loading-mask:visible").first.wait_for(
+            state="hidden", timeout=12000)
+        require_session(page)
+        self.stage = "选择北三教学楼"
+        fill(page, "教学楼", "北三教学楼", select=True)
+        self.stage = "选择讲授型教室"
+        fill(page, "教室类型", "讲授型", select=True)
+        self.stage = "填写座位数"
+        fill(page, "座位数", 30, 100)
+        self.stage = "选择日期和节次"
+        if page.locator(".jc-box button:visible").count():
+            set_time(page, day)
+            verify_time(page, day)
+        else:
+            fill(page, "起止时间|日期范围|借用日期", day, day)
+            fill(page, "节次", 11, 13, select=True)
+        self.stage = "等待查房结果"
+        wait_query(page)
+
+    def _read_results(self, page, day, manual):
         self.stage = "读取可借教室"
         self.page = page
         if urlsplit(page.url).netloc == VPN[8:]:
@@ -531,9 +711,11 @@ class Portal:
     def activity(self, data):
         self.stage = "填写活动信息"
         page = self.form()
+        page.bring_to_front()
         reopened = getattr(self, "reopened", None)
         if reopened and urlsplit(page.url).path != reopened:
             raise Pause("当前表单与恢复链接不同，请核对申请。")
+        require_session(page)
         self.stage = "等待可编辑的活动负责人字段"
         # Do not wait for a submit action before the form has even been filled.
         try:

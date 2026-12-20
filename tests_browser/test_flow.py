@@ -171,6 +171,61 @@ class BrowserTest(unittest.TestCase):
             finally:
                 portal.close()
 
+    def test_select2_preloaded_and_expired_session(self):
+        from qsc_live_better.portal import Pause, select_info
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
+            page = browser.new_page()
+            page.set_content("""
+              <select class="select2-hidden-accessible"><option></option></select>
+              <span><span role="combobox" aria-expanded="false" class="select2-selection"
+               onclick="this.setAttribute('aria-expanded','true');menu.hidden=!menu.hidden">展开</span></span>
+              <div class="select2-dropdown" hidden id="menu">
+              <input class="select2-search__field" oninput="this.dataset.typed='yes'">
+              <div class="select2-results__option"
+                onclick="document.querySelector('select').add(new Option(this.innerText,'uid',true,true));menu.hidden=true">示例人员（示例学院）</div>
+              </div>
+              <div class="overlay active"><div class="dialog_body">Your login has timed out. Relogin</div></div>
+            """)
+            field = page.locator("select")
+            with self.assertRaisesRegex(Pause, "登录已过期"):
+                select_info(field, "示例人员", "活动负责人", "示例学院")
+            page.locator(".overlay").evaluate("e=>e.remove()")
+            page.get_by_role("combobox").last.click()
+            select_info(field, "示例人员", "活动负责人", "示例学院")
+            self.assertEqual(field.input_value(), "uid")
+            self.assertIsNone(page.locator("input").get_attribute("data-typed"))
+            browser.close()
+
+    def test_cached_results_and_retry(self):
+        from unittest.mock import patch
+        from qsc_live_better.portal import QueryTimeout, wait_query
+        with tempfile.TemporaryDirectory() as tmp:
+            portal = Portal(Path(tmp), headless=True)
+            try:
+                portal.open("about:blank")
+                html = Path(__file__).with_name("cards.html").read_text().replace(
+                    "fetch('/search').then(()=>render(1))",
+                    "this.dataset.clicks=String(Number(this.dataset.clicks||0)+1);setTimeout(()=>render(1),1100)"
+                ).replace('<button onclick="this.dataset.clicks',
+                           '<button hidden>查 询</button><button id="go" onclick="this.dataset.clicks')
+                portal.ctx.route("**/*", lambda route: route.fulfill(
+                    content_type="text/html; charset=utf-8", body=html) if route.request.url == LOAN else route.abort())
+                portal.open()
+                attempts = []
+                def once(page):
+                    attempts.append(True)
+                    if len(attempts) == 1:
+                        raise QueryTimeout("temporary")
+                    return wait_query(page)
+                with patch("qsc_live_better.portal.wait_query", side_effect=once):
+                    self.assertEqual(len(portal.search(DAY)), 2)
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual(portal.page.locator("#go").get_attribute("data-clicks"), "1")
+                self.assertFalse(portal.page.locator("#form").is_visible())
+            finally:
+                portal.close()
+
     def test_desk(self):
         with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Handler) as srv:
             srv.address = f"127.0.0.1:{srv.server_port}"
