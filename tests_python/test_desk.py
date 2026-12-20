@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -16,11 +16,12 @@ PROFILE = {k: v or ("13900000000" if "phone" in k.lower() else "示例人员") f
 class DeskTest(unittest.TestCase):
     def setUp(self):
         time = patch("qsc_live_better.desk.now", return_value=MON)
-        time.start()
+        self.clock = time.start()
         self.addCleanup(time.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.desk = Desk(Path(tmp.name))
+        self.directory = Path(tmp.name)
         self.addCleanup(self.desk.db.close)
         self.portal = self.desk.portal = Mock()
         self.portal.search.return_value = {"北三 302": 45, "北三 308": 110}
@@ -142,6 +143,11 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(check(row), "审核中")
         final = dict(row, 终审状态="审核通过")
         self.assertEqual(check(final), "审核通过")
+        self.assertEqual(check(dict(row, 初审状态="审核未通过")), "审核中")
+        self.assertEqual(check(dict(final, 初审状态="审核未通过")), "审核通过")
+        self.assertEqual(check(dict(row, 终审状态="审核未通过")), "审核未通过")
+        for value in [None, "", "待审核", "审核中", "未审核通过", "提交成功", "已通过"]:
+            self.assertNotEqual(check(dict(row, 终审状态=value)), "审核通过")
         self.assertEqual(check(dict(final, 撤销状态="已撤销")), "已撤销")
         self.assertNotEqual(check(final, row), "审核通过")
         self.assertNotEqual(check(dict(final, 借用时间="第6-10节")), "审核通过")
@@ -152,6 +158,104 @@ class DeskTest(unittest.TestCase):
         self.assertFalse(trusted(Mock(url=proxy+"/zypt/teacher/roomLoan"), ONE))
         self.assertFalse(trusted(Mock(url=proxy+"/login"), JX))
         self.assertFalse(trusted(Mock(url=JX+".example.org"), JX))
+
+    def enable_auto(self):
+        self.call("save", data=PROFILE)
+        self.call("plan", plan="auto", authorize="确认每周自动提交")
+
+    def test_wake_at_15_and_review_three_hours_after_finish_even_after_restart(self):
+        self.enable_auto()
+        wake = MON.replace(hour=15)
+        end = wake + timedelta(minutes=2)
+        self.clock.return_value = wake
+        self.portal.submit.side_effect = lambda *_: setattr(self.clock, "return_value", end)
+        self.desk.tick(wake.astimezone(timezone.utc))
+        self.portal.submit.assert_called_once()
+        self.portal.history.assert_not_called()
+        due = end + timedelta(hours=3)
+        self.assertEqual(self.desk.state()["records"][0]["due"], due.timestamp())
+        self.assertNotIn("预约成功", str(self.desk.state()["events"]))
+        self.desk.db.close()
+        reopened = Desk(self.directory)
+        self.addCleanup(reopened.db.close)
+        reopened.portal = self.portal
+        reopened.tick(due - timedelta(seconds=1))
+        self.portal.history.assert_not_called()
+        self.portal.history.return_value = "审核通过"
+        reopened.tick(due)
+        reopened.tick(due + timedelta(hours=1))
+        self.portal.history.assert_called_once_with(DAY, "北三 302", PROFILE["title"])
+        self.portal.submit.assert_called_once()
+        self.assertIn("预约成功", reopened.state()["events"][0]["msg"])
+        self.assertIsNone(reopened.state()["records"][0]["due"])
+
+    def test_late_check_crosses_midnight_and_handles_missing_receipt(self):
+        self.enable_auto()
+        self.portal.submit.side_effect = TimeoutError()
+        self.portal.history.return_value = "审核中"
+        wake = MON.replace(hour=23, minute=59)
+        self.desk.tick(wake)
+        self.assertEqual(self.desk.record(DAY)["state"], "待核实提交结果")
+        self.desk.tick(wake + timedelta(hours=2))
+        self.portal.history.assert_not_called()
+        self.desk.tick(wake + timedelta(hours=8))
+        self.desk.tick(wake + timedelta(hours=9))
+        self.portal.history.assert_called_once()
+        self.portal.submit.assert_called_once()
+        self.assertEqual(self.desk.record(DAY)["state"], "审核中")
+        self.assertNotIn("预约成功", str(self.desk.state()["events"]))
+
+    def test_on_time_submission_retains_15_review(self):
+        self.enable_auto()
+        self.portal.history.return_value = "审核未通过"
+        self.desk.tick(MON - timedelta(seconds=1))
+        self.portal.submit.assert_not_called()
+        self.desk.tick(MON.replace(second=40))
+        self.desk.tick(MON.replace(hour=11, minute=1))
+        self.portal.history.assert_not_called()
+        self.desk.tick(MON.replace(hour=15))
+        self.desk.tick(MON.replace(hour=16))
+        self.portal.submit.assert_called_once()
+        self.portal.history.assert_called_once()
+        self.assertEqual(self.desk.record(DAY)["state"], "审核未通过")
+
+    def test_morning_catchup_does_not_repeat_at_15(self):
+        self.enable_auto()
+        self.portal.history.return_value = "未找到唯一记录"
+        self.desk.tick(MON.replace(hour=10))
+        self.desk.tick(MON.replace(hour=13))
+        self.desk.tick(MON.replace(hour=15))
+        self.portal.submit.assert_called_once()
+        self.portal.history.assert_called_once()
+        self.assertNotIn("预约成功", str(self.desk.state()["events"]))
+
+    def test_no_tuesday_submission_and_no_offline_school_action(self):
+        self.enable_auto()
+        self.desk.tick(MON + timedelta(days=1))
+        self.assertFalse(self.portal.mock_calls)
+        self.call("plan", plan="demo")
+        self.desk.tick(MON.replace(hour=15))
+        self.assertFalse(self.portal.mock_calls)
+
+    def test_disabled_or_released_request_skips_delayed_check(self):
+        self.enable_auto()
+        self.desk.tick(MON.replace(hour=15))
+        self.call("plan", plan="off")
+        self.desk.tick(MON.replace(hour=18))
+        self.call("release", confirm=DAY)
+        self.call("plan", plan="live")
+        self.desk.tick(MON.replace(hour=19))
+        self.portal.history.assert_not_called()
+        self.portal.submit.assert_called_once()
+
+    def test_conflict_during_catchup_does_not_create_review(self):
+        self.enable_auto()
+        self.portal.check_conflicts.side_effect = Pause("同日已有申请")
+        for hour in (15, 18, 23):
+            self.desk.tick(MON.replace(hour=hour))
+        self.portal.check_conflicts.assert_called_once()
+        self.portal.submit.assert_not_called()
+        self.portal.history.assert_not_called()
 
     def test_automatic_requires_authorization(self):
         self.call("save", data=PROFILE)

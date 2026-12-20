@@ -170,7 +170,14 @@ function records() {
   $("records").replaceChildren();
   if (!state.records.length) $("records").append(el("p","暂无真实申请。演练仅写入最近操作。"));
   for (const row of state.records) {
-    const block = el("div",row.day+"　"+row.room+"　"+row.state); block.className="record";
+    const label = row.state==="审核通过" ? "终审通过 · 预约成功" : row.state;
+    const block = el("div",row.day+"　"+row.room+"　"+label); block.className="record";
+    if (row.due && ["auto","live"].includes(state.plan)) {
+      const time = new Date(row.due*1000).toLocaleString("zh-CN", {
+        timeZone:"Asia/Shanghai",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false
+      });
+      block.append(el("small","计划查终审 · "+time+" 北京时间"));
+    }
     const check = el("button","查询审核"), release = el("button","解除本机防重锁");
     check.className = release.className = "link";
     check.onclick = () => refresh("history",{day:row.day});
@@ -260,7 +267,7 @@ $("plan").onchange=()=>task(async()=>{
     $("plan").value=state.plan;
     return {error:true,msg:"请先保存教室条件，再启用每周计划。"};
   }
-  const authorize=plan==="auto" ? prompt("每周一 08:00 将使用已保存的活动资料，随机选择当周六第 11–13 节的教室（"+describe(state.filters)+"），向学校提交真实申请。请先完成一次人工验证。输入「确认每周自动提交」授权，取消则不启用。") : "";
+  const authorize=plan==="auto" ? prompt("每周一 08:00 使用已保存的活动资料，随机选择当周六第 11–13 节的教室（"+describe(state.filters)+"），向学校提交真实申请。错过后周一当天会补跑，若现在已过 08:00，启用后可能立即提交。补跑提交后 3 小时查终审。请先手动验证。输入「确认每周自动提交」授权，取消则不启用。") : "";
   const r=await api("plan",plan==="off" ? {plan} : {plan,authorize,filters:state.filters});
   if(r.error) $("plan").value=state.plan;
   else state.plan=$("plan").value;
