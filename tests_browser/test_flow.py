@@ -100,7 +100,10 @@ class BrowserTest(unittest.TestCase):
     def test_infoplus_full_labels_and_resume(self):
         self.exercise_infoplus(True)
 
-    def exercise_infoplus(self, full_labels):
+    def test_infoplus_single_exact_match_with_more_marker(self):
+        self.exercise_infoplus(False, more=True)
+
+    def exercise_infoplus(self, full_labels, more=False):
         address = ONE+"/infoplus/form/123/render?theme=standard"
         html = f"""
             <p>{PROFILE["title"]} {PROFILE["details"]} {PROFILE["phone"]}</p>
@@ -117,9 +120,14 @@ class BrowserTest(unittest.TestCase):
               document.body.appendChild(menu);
               const opt=menu.lastElementChild;
               const full = {str(full_labels).lower()};
+              const more = {str(more).lower()};
+              if(more && field.dataset.dept) {{
+                opt.insertAdjacentHTML("afterend",'<div class="select2-results__option select2-results__option--load-more">load more…</div>');
+              }}
               box.dataset.opens=String(Number(box.dataset.opens||0)+1);
               menu.firstChild.oninput=e=>{{
-                if(!full){{opt.textContent=e.target.value+' ('+field.dataset.dept+')';return}}
+                if(!field.dataset.dept){{opt.textContent=e.target.value;return}}
+                if(!full){{opt.textContent=e.target.value+'('+field.dataset.dept+')';return}}
                 opt.classList.add("loading-results");
                 opt.textContent="搜索中";
                 setTimeout(()=>{{
@@ -139,15 +147,18 @@ class BrowserTest(unittest.TestCase):
             </script>"""
         for key, code, _ in ROLES:
             unit = PROFILE[key+"Dept"]
+            department = (f'<select class="select2-hidden-accessible" name="field{code}SZXY"><option></option></select>'
+                          '<span class="select2"><span role="combobox" onclick="choose(this)">请选择</span></span>'
+                          if more else f'<select name="field{code}SZXY"><option>{unit}</option></select>')
             html += f"""
                 <select name="field{code}" class="select2-hidden-accessible" data-dept="{unit}"><option></option></select>
                 <span class="select2"><span role="combobox" onclick="choose(this)">请选择</span></span>
-                <select name="field{code}SZXY"><option>{unit}</option></select>
+                {department}
                 <input name="field{code}SJHM">"""
         for code in ("SFQTXY","SFXWRY","SFGAT","SFYWJ"):
             for value in ("1","2"):
                 html += f'<input type="radio" name="radioList-field{code}" value="{value}">'
-        html += '<input name="fieldQTXYRS"><input name="fieldQTXYSJXY">'
+        html += '<input name="fieldQTXYRS"><textarea name="fieldQTXYSJXY"></textarea>'
         with tempfile.TemporaryDirectory() as tmp:
             portal = Portal(Path(tmp), headless=True)
             try:
@@ -161,6 +172,13 @@ class BrowserTest(unittest.TestCase):
                 self.assertTrue(page.locator('[name="radioList-fieldSFQTXY"][value="1"]').is_checked())
                 self.assertEqual(page.locator('[name="fieldHDFZR"]').input_value(), "id")
                 self.assertEqual(page.locator('[name="fieldQTXYSJXY"]').input_value(), PROFILE["college"])
+                if more:
+                    portal.verify_activity(PROFILE, "紫金港北3-101", DAY)
+                    for key, code, _ in ROLES:
+                        for suffix, name in (("", ""), ("SZXY", "Dept")):
+                            shown = page.locator(f'select[name="field{code}{suffix}"] option:checked').inner_text()
+                            self.assertEqual(shown, PROFILE[key+name])
+                        self.assertEqual(page.locator(f'input[name="field{code}SJHM"]').input_value(), PROFILE[key+"Phone"])
                 if full_labels:
                     portal.activity(PROFILE)
                     self.assertEqual(page.get_by_role("combobox").evaluate_all(

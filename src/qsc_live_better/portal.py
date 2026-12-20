@@ -392,8 +392,12 @@ def choose_result(options, value, label, department=None, panel=None):
             if stable < 8:
                 continue
             raise
-        if panel is not None and panel.locator(".select2-results__option--load-more:visible").count():
-            raise Pause(f"{label}搜索结果还有下一页，请手选后继续。")
+        # InfoPlus appends "load more…" even to a single exact person result.
+        # It is a navigation row, not evidence of a duplicate. Only allow the
+        # bare-name fallback when we know that the result list is complete.
+        if (department and not person_parts(texts[index])[1] and panel is not None
+                and panel.locator(".select2-results__option--load-more:visible").count()):
+            raise Pause(f"{label}候选没有显示单位，且还有其他结果，请手动核对。")
         if texts != options.all_inner_texts():
             stable = 0
             continue
@@ -514,7 +518,6 @@ def select_info(field, value, label, department=None):
         if not ready_option(options, value, label, department) and search.count():
             operation = "输入搜索词"
             search.fill(value.strip())
-            search.dispatch_event("keyup", {"key": value.strip()[-1]})
         operation = "读取或点击候选项"
         choose_result(options, value, label, department, panel)
         operation = "等待学校页面确认选择"
@@ -532,6 +535,21 @@ def select_info(field, value, label, department=None):
     finally:
         if panel.count() and widget_open(field) and not session_expired(page):
             page.keyboard.press("Escape")
+
+
+def verify_people(page, data):
+    for key, code, label in ROLES:
+        for suffix, name in (("", ""), ("SZXY", "Dept"), ("SJHM", "Phone")):
+            fields = controls(page, label + "自动核对", code+suffix)
+            if len(fields) != 1:
+                raise Pause(f"{label}信息无法核实，请检查姓名、单位和手机号。")
+            shown = fields[0].evaluate("e=>(e.selectedOptions?.[0]?.text || e.value).trim()")
+            if not suffix:
+                valid = person_matches(shown, data[key], data[key+"Dept"])
+            else:
+                valid = compact(shown) == compact(data[key+name])
+            if not valid:
+                raise Pause(f"{label}信息无法核实，请检查姓名、单位和手机号。")
 
 
 def submit_control(page):
@@ -770,6 +788,12 @@ class Portal:
                 select_info(item, value, label)
             else:
                 put(item, value)
+        # An asynchronous person change can reset the department or phone later.
+        # Re-read the rendered person rows before offering a submission action.
+        self.stage = "核对活动人员"
+        require_session(page)
+        if page.locator('select[name="fieldHDFZR"]').count():
+            verify_people(page, data)
         self.page = page
 
     def submit(self, day, room):
@@ -794,18 +818,7 @@ class Portal:
             raise Pause("活动页的教室、日期或借用信息无法完整确认，已停止自动提交。")
         if not re.search(re.escape(day) + r"\s*~\s*" + re.escape(day) + r"\s*[(（]第11-13节[)）]", visible):
             raise Pause("无法精确核对活动时段，已停止自动提交。")
-        for key, code, label in ROLES:
-            for suffix, name in (("", ""), ("SZXY", "Dept"), ("SJHM", "Phone")):
-                fields = controls(page, label + "自动核对", code+suffix)
-                if len(fields) != 1:
-                    raise Pause(f"{label}信息无法核实，已停止自动提交。")
-                shown = fields[0].evaluate("e=>(e.selectedOptions?.[0]?.text || e.value).trim()")
-                if not suffix:
-                    valid = person_matches(shown, data[key], data[key+"Dept"])
-                else:
-                    valid = compact(shown) == compact(data[key+name])
-                if not valid:
-                    raise Pause(f"{label}信息无法核实，已停止自动提交。")
+        verify_people(page, data)
         for code, answer in (("SFQTXY", "1"), ("SFXWRY", "2"), ("SFGAT", "2"), ("SFYWJ", "2")):
             radio = activity_radio(page, code, answer)
             if radio.count() != 1 or not radio.is_checked():
