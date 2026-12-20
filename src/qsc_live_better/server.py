@@ -116,11 +116,12 @@ def main():
                 webbrowser.open(url)
             due = 0
             while True:
-                server.handle_request()
-                if time.monotonic() >= due:
+                # Wall time advances across Mac sleep. Check immediately on startup/wake.
+                if time.time() >= due:
                     desk.portal.checkpoint()
                     desk.tick(now())
-                    due = time.monotonic() + 20
+                    due = time.time() + 20
+                server.handle_request()
         except KeyboardInterrupt:
             pass
         finally:

@@ -296,11 +296,13 @@ def check_review(rows, day, room, title):
         return "已撤销"
     if row.get("撤销状态") != "未撤销":
         return "状态待核对"
-    if row.get("终审状态") == "审核通过":
+    # Only the final decision on the unique active request determines approval.
+    final = row.get("终审状态")
+    if final == "审核通过":
         return "审核通过"
-    if any(row.get(k) in ("审核不通过", "审核未通过", "已驳回") for k in ("初审状态", "终审状态")):
+    if final in ("审核不通过", "审核未通过", "已驳回"):
         return "审核未通过"
-    if row.get("终审状态") in ("待审核", "审核中"):
+    if final in ("待审核", "审核中"):
         return "审核中"
     return "状态待核对"
 
@@ -924,7 +926,7 @@ class Portal:
         # Ant Design may split the header and body into separate tables. Read only
         # the columns needed for matching, never copy phone numbers or people.
         columns = {"教室名称", "开始日期", "结束日期", "借用事项全称", "借用时间",
-                   "初审状态", "终审状态", "撤销状态"}
+                   "终审状态", "撤销状态"}
         def current_rows():
             result = []
             for row in page.locator("tbody tr:visible").all():

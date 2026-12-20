@@ -36,9 +36,9 @@ LOAN_HTML = "".join([
     f"""<button onclick="location.href='{ONE}/infoplus/form/123/render'">下一步</button>
     <button onclick="document.querySelector('#review').hidden=false">借用记录</button>
     <table hidden id="review"><thead><tr><th>教室名称</th><th>开始日期</th><th>结束日期</th>
-    <th>借用事项全称</th><th>借用时间</th><th>终审状态</th><th>撤销状态</th></tr></thead>
+    <th>借用事项全称</th><th>借用时间</th><th>初审状态</th><th>终审状态</th><th>撤销状态</th></tr></thead>
     <tbody><tr><td>北三301</td><td>{DAY}</td><td>{DAY}</td><td>例会</td><td>第11-13节</td>
-    <td>待审核</td><td>未撤销</td></tr></tbody></table>""",
+    <td>审核通过</td><td>待审核</td><td>未撤销</td></tr></tbody></table>""",
 ])
 ACTIVITY_HTML = "".join(
     f'<input id="field{code}" value="示例人员"><input id="field{code}SJHM">' for _, code, _ in ROLES
@@ -125,6 +125,8 @@ class BrowserTest(unittest.TestCase):
                 self.assertEqual(portal.page.locator("#fieldQTXYRS").input_value(), "15")
                 portal.submit(DAY, "北三301")
                 self.assertEqual(portal.history(DAY, "北三301", "例会"), "审核中")
+                pages[LOAN] = LOAN_HTML.replace("<td>待审核</td>", "<td>审核通过</td>")
+                self.assertEqual(portal.history(DAY, "北三301", "例会"), "审核通过")
             finally:
                 portal.close()
 

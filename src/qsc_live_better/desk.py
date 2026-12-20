@@ -74,6 +74,7 @@ class Desk:
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, at TEXT, msg TEXT);
         CREATE TABLE IF NOT EXISTS jobs(k TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS requests(day TEXT PRIMARY KEY, room TEXT, title TEXT, state TEXT);
+        CREATE TABLE IF NOT EXISTS followups(day TEXT PRIMARY KEY, due REAL NOT NULL, checked INTEGER DEFAULT 0);
         """)
         self.portal = Portal(directory, headless)
         self.defaults = load_booking_rules(ROOT / "config/default.json")
@@ -104,7 +105,10 @@ class Desk:
                     buildings=list(dict.fromkeys((self.defaults.building, *BUILDINGS))),
                     profile=self.get("profile", DEFAULT), plan=self.get("plan", "off"),
                     events=[dict(r) for r in self.db.execute("SELECT * FROM events ORDER BY id DESC LIMIT 16")],
-                    records=[dict(r) for r in self.db.execute("SELECT * FROM requests ORDER BY day DESC LIMIT 12")])
+                    records=[dict(r) for r in self.db.execute("""
+                        SELECT r.*, f.due FROM requests r LEFT JOIN followups f
+                        ON r.day=f.day AND f.checked=0 ORDER BY r.day DESC LIMIT 12
+                    """)])
 
     def find(self, day, mode):
         self.search = self.pending = None
@@ -196,12 +200,19 @@ class Desk:
             status = self.portal.history(str(day), record["room"], record["title"])
             if status in ("审核通过", "审核未通过", "审核中", "已撤销"):
                 self.status(day, status)
-            return dict(msg=f"{day} · {status}")
+            result = {
+                "审核通过": "终审状态为审核通过，预约成功",
+                "审核中": "终审待定，请稍后查询",
+                "审核未通过": "终审未通过",
+                "已撤销": "已撤销",
+            }.get(status, f"{status}，请核对学校记录")
+            return dict(msg=f"{day} · {result}")
         if cmd == "release":
             if body.get("confirm") != str(day) or not self.record(day):
                 raise Pause("请核对日期。")
             with self.db:
                 self.db.execute("DELETE FROM requests WHERE day=?", (str(day),))
+                self.db.execute("DELETE FROM followups WHERE day=?", (str(day),))
             self.search = self.pending = None
             return dict(msg="本机防重锁已解除，未更改学校记录")
         if day < now().date():
@@ -292,34 +303,70 @@ class Desk:
         last = self.db.execute("SELECT id,msg FROM events ORDER BY id DESC LIMIT 1").fetchone()
         if last and last["id"] != before:
             print("定时任务 ·", last["msg"], flush=True)
-            self.notify()
+            self.notify(last["msg"])
 
-    def notify(self):
+    def notify(self, message):
         import sys
         import subprocess
         if sys.platform == "darwin" and not self.portal.headless:
+            # Only fixed text reaches the lock screen and AppleScript.
+            notice = "定时任务有新结果，请查看运行记录"
+            if message.endswith("终审状态为审核通过，预约成功"):
+                notice = "终审通过，预约成功"
+            elif message.endswith("终审待定，请稍后查询"):
+                notice = "终审仍在审核，请稍后查询"
+            elif message.endswith("终审未通过"):
+                notice = "终审未通过，请查看学校记录"
             try:
                 subprocess.run(["/usr/bin/osascript", "-e",
-                    'display notification "定时任务有新结果，请查看运行记录" with title "求是潮 · 教室预约"'],
+                    f'display notification "{notice}" with title "求是潮 · 教室预约"'],
                     capture_output=True, timeout=4)
             except (OSError, subprocess.TimeoutExpired):
                 pass
 
+    def _claim(self, instant, slot, plan):
+        # Use the original slot, not the actual wake hour. Old job keys remain valid.
+        key = f"{instant.date()}-{slot}-{plan}"
+        with self.db:
+            return self.db.execute("INSERT OR IGNORE INTO jobs VALUES(?)", (key,)).rowcount == 1
+
     def _tick(self, instant):
         plan = self.get("plan", "off")
-        if plan == "off" or instant.weekday() != 0 or instant.hour not in (8, 15):
+        if plan == "off":
             return
-        day = get_booking_date(instant.date())
-        key = f"{instant.date()}-{instant.hour}-{plan}"
-        with self.db:
-            if not self.db.execute("INSERT OR IGNORE INTO jobs VALUES(?)", (key,)).rowcount:
-                return
-        if instant.hour == 15:
-            if plan in ("live", "auto") and self.record(day):
-                self.run("history", {"day": str(day)})
-            else:
-                self.log("15:00 · 本周无待查的真实申请")
-            return
+        instant = instant.astimezone(BUSINESS_TIMEZONE)
+        if instant.weekday() == 0 and instant.hour >= 8:
+            day = str(get_booking_date(instant.date()))
+            if self._claim(instant, 8, plan):
+                late = (instant.hour, instant.minute) > (8, 0)
+                if late:
+                    self.log(f"补跑周一 08:00 计划 · 目标日期 {day}")
+                self._morning(day, plan, instant if late else None)
+            if instant.hour >= 15 and self._claim(instant, 15, plan):
+                # A late submission gets its own check instead of the 15:00 check.
+                if plan in ("live", "auto") and self.record(day):
+                    if not self.db.execute("SELECT 1 FROM followups WHERE day=?", (day,)).fetchone():
+                        self.run("history", {"day": day})
+                elif plan == "demo":
+                    self.log("15:00 · 本地演练结束")
+        if plan in ("live", "auto"):
+            self._check_due(instant)
+
+    def _check_due(self, instant):
+        # Independent of Monday so a late-night attempt can be checked on Tuesday.
+        rows = self.db.execute(
+            "SELECT day FROM followups WHERE checked=0 AND due<=? AND day>=?",
+            (instant.timestamp(), str(instant.date()))).fetchall()
+        for row in rows:
+            day = row["day"]
+            with self.db:
+                claimed = self.db.execute(
+                    "UPDATE followups SET checked=1 WHERE day=? AND checked=0", (day,)).rowcount
+            if claimed:
+                self.log(f"{day} · 补跑后 3 小时核对终审状态")
+                self.run("history", {"day": day})
+
+    def _morning(self, day, plan, catchup):
         if self.pending and time.monotonic()-self.pending[4] > 900:
             self.pending = None
         if self.pending or self.record(day):
@@ -327,7 +374,7 @@ class Desk:
             return
         if plan == "auto":
             try:
-                self.scheduled_booking(str(day))
+                self.scheduled_booking(day, catchup)
             except Pause as exc:
                 self.log(str(exc))
             except Exception:
@@ -337,7 +384,7 @@ class Desk:
         if result.get("chosen") and plan == "demo":
             self.run("prepare", dict(day=str(day), key=result["key"], room=result["chosen"]))
 
-    def scheduled_booking(self, day):
+    def scheduled_booking(self, day, catchup=None):
         # Called only by tick after an explicitly authorized plan and a durable job claim.
         data = self.get("profile", DEFAULT)
         validate(data)
@@ -354,4 +401,17 @@ class Desk:
         if second.get("action") != "submit":
             return
         self.portal.verify_activity(data, room, day)
+        if catchup:
+            # Save a fallback before the external action, even if the process is interrupted.
+            self._schedule_check(day, catchup)
         self.run("submit", dict(day=day, token=second["token"]))
+        if catchup:
+            due = self._schedule_check(day, catchup)
+            self.log(f"{day} · 将于 {due:%m/%d %H:%M} 核对终审状态")
+
+    def _schedule_check(self, day, started):
+        due = max(now(), started) + timedelta(hours=3)
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO followups(day,due) VALUES(?,?)",
+                            (day, due.timestamp()))
+        return due
