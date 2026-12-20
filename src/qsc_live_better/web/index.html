@@ -11,9 +11,9 @@
 <main>
 <section id="work">
 <div class="hero">
-<div><div class="eyebrow">紫金港校区　 /　 产品研发中心</div>
-<h1>周六例会教室</h1>
-<p><strong id="headline"></strong> <span>周六</span>　·　第 11 – 13 节</p></div>
+<div><div class="eyebrow">求是潮　 /　 Live Better</div>
+<h1 id="heroTitle">教室预约工作台</h1>
+<p><strong id="headline"></strong><span id="heroBuilding"></span><span id="heroSeats"></span></p></div>
 <svg viewBox="0 0 480 184" aria-hidden="true">
 <defs><pattern id="glass" width="24" height="26" patternUnits="userSpaceOnUse"><rect x="2" y="2" width="18" height="17" fill="#438479"/><path d="M11 2V19" stroke="#a1d7bc" stroke-width="2"/></pattern></defs>
 <circle cx="352" cy="79" r="67" fill="#fae6a0"/>
@@ -35,7 +35,14 @@
 <div class="line"><h2>查找教室</h2><div class="switch"><button class="active" id="demo">本地演练</button><button id="live">真实预约</button></div></div>
 <div class="filters">
 <label>预约日期<input id="day" type="date" required></label>
-<label>教学楼<strong>北三教学楼</strong></label><label>教室类型<strong>讲授型</strong></label><label>座位数<strong>30 – 100</strong></label>
+<label>教学楼<select id="building"></select></label>
+<label>最少座位<input id="min_seats" type="number" inputmode="numeric" min="1" max="9999" required></label>
+<label>最多座位<input id="max_seats" type="number" inputmode="numeric" min="1" max="9999" required></label>
+</div>
+<div class="line filter-actions">
+<span id="filterInfo"></span>
+<button class="link" id="defaults">恢复默认</button>
+<button class="outline" id="saveFilters">保存条件</button>
 </div>
 <button class="primary wide" id="query">查询模拟教室</button>
 <p class="help" id="help"></p><button hidden id="manual" class="link">已在学校窗口按上述条件查询，读取当前页</button>
@@ -59,6 +66,9 @@
 <p class="help">需保持电脑唤醒和服务运行。默认关闭。请先手动验证再授权自动提交，学校登录失效会中止。</p></article>
 </div></div></section>
 <section id="settings" hidden><h1>活动资料</h1><article>
+<div class="line"><h2>学校与 WebVPN 登录</h2><button class="outline" id="forget">仅清除登录</button></div>
+<p class="help">工作台会在本机保留独立浏览器的登录状态。会话过期或学校要求验证时，请在学校窗口重新登录。清除登录将关闭该窗口并停止计划，保留活动资料和申请记录。</p>
+</article><article>
 <p>仅保存在此设备。跨学院参加已选「是」，校外、港澳台及外籍人员均为「否」，如有变化请在学校表单核实修改。</p>
 <form id="profile"><div id="fields"></div><button class="primary">保存活动资料</button> <button type="button" class="outline" id="clear">清除资料与学校会话</button></form></article></section>
 <section id="activity" hidden><h1>运行记录</h1>

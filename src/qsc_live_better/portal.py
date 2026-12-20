@@ -2,12 +2,17 @@
 import os
 import re
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
+
+from .config import load_booking_rules
+from .session import remember, restore
 
 JX = "https://jxzygl.zju.edu.cn"
 ONE = "https://one.zju.edu.cn"
 VPN = "https://webvpn.zju.edu.cn"
 LOAN = JX + "/zypt/teacher/roomLoan"
+VPN_LOAN = re.compile(re.escape(VPN) + r"/https/[A-Za-z0-9_-]+/zypt/teacher/roomLoan/?")
 SERVICE = JX + "/zypt/loading?redirect=/teacher/roomLoan"
 ROLES = (("leader", "HDFZR", "活动负责人"), ("organizer", "HDZZZ", "活动组织者"),
          ("teacher", "ZDLS", "指导老师"))
@@ -15,6 +20,10 @@ ROLES = (("leader", "HDFZR", "活动负责人"), ("organizer", "HDZZZ", "活动�
 
 class Pause(Exception):
     """Only safe, actionable messages may reach the log."""
+
+
+def valid_loan(url):
+    return isinstance(url, str) and (url == LOAN or bool(VPN_LOAN.fullmatch(url)))
 
 
 def trusted(page, origin):
@@ -108,7 +117,7 @@ def wait_query(page, timeout=18):
     """Observe rendered room results, including cached responses without XHR."""
     busy = page.locator(".ant-spin-spinning:visible,.el-loading-mask:visible")
     results = page.locator(".cards .card p.title:visible,tbody tr:visible").filter(
-        has_text=re.compile("座位数|北三|北3|借用"))
+        has_text=re.compile("座位数|借用"))
     empty = page.get_by_text(re.compile(r"^\s*(?:共\s*0\s*条|暂无数据|没有符合.*|无可用教室)\s*$"))
     previous = results.all_inner_texts()
     old_first = results.first.element_handle() if previous else None
@@ -212,20 +221,23 @@ def verify_time(page, day):
         raise Pause("学校窗口日期或节次不符，请重新查询。")
 
 
-def card_rows(page):
+def card_rows(page, rules):
     rows = {}
     for card in page.locator(".cards .card:visible").all():
         title = card.locator("p.title").inner_text()
         info = re.sub(r"\s", "", card.inner_text())
-        name = re.search(r"紫金港北[3三]-[A-Za-z0-9-]+", title)
         seats = re.search(r"(?<!考试)座位数\s*[:：]\s*(\d+)", title)
-        if not name or not seats:
+        if not seats or not rules.min_seats <= int(seats[1]) <= rules.max_seats:
             continue
-        if "北三教学楼" not in info or "讲授型教室" not in info or not 30 <= int(seats[1]) <= 100:
+        name = title[:seats.start()].strip()
+        if not name or not re.search(r"教学楼[:：]" + re.escape(rules.building)
+                                     + r"(?=考试座位数|教室类型|校区|$)", info):
             continue
-        if name[0] in rows:
+        if rules.room_type + "教室" not in info or ("校区：" in info and "校区：紫金港校区" not in info):
+            continue
+        if name in rows:
             raise Pause("同页存在重名教室，请在学校窗口核实。")
-        rows[name[0]] = (int(seats[1]), card)
+        rows[name] = (int(seats[1]), card)
     return rows
 
 
@@ -251,14 +263,14 @@ def goto_page(page, number):
     raise QueryTimeout("分页刷新未完成")
 
 
-def collect_cards(page, manual):
+def collect_cards(page, manual, rules):
     if not manual:
         goto_page(page, 1)
     links = page.locator(".card-box .ant-pagination-item-active:visible")
     number = int(links.inner_text()) if links.count() else 1
     rooms, pages = {}, {}
     while True:
-        for name, (size, _) in card_rows(page).items():
+        for name, (size, _) in card_rows(page, rules).items():
             if name in rooms:
                 raise Pause("分页结果已变化，请重新查询。")
             rooms[name], pages[name] = size, number
@@ -293,7 +305,7 @@ def check_review(rows, day, room, title):
     return "状态待核对"
 
 
-def read_rows(page):
+def read_rows(page, rules):
     """Only consider displayed, enabled rows with unambiguous seat and room columns."""
     result = {}
     for table in page.locator("table:visible").all():
@@ -307,17 +319,24 @@ def read_rows(page):
         size = column(("座位数", "教室容量", "容量", "座位", "座位数(人)", "容纳人数"))
         if None in (name, size):
             continue
+        building = column(("教学楼", "教学楼名称", "楼宇"))
+        short = rules.building.removesuffix("教学楼")
+        numeric = short.translate(str.maketrans("一二三四五六七八九", "123456789"))
+        aliases = "|".join(map(re.escape, (rules.building, short, numeric)))
         for row in table.locator("tbody tr:visible").all():
             cells = [x.strip() for x in row.locator("td").all_inner_texts()]
             if len(cells) <= max(name, size):
                 continue
             rid, seats = cells[name], cells[size].rstrip("人座").strip()
-            if not rid or not seats.isdecimal() or not 30 <= int(seats) <= 100:
+            if not rid or not seats.isdecimal() or not rules.min_seats <= int(seats) <= rules.max_seats:
                 continue
-            if not re.search("北[三3]", " ".join(cells)):
+            if building is not None:
+                if building >= len(cells) or cells[building] != rules.building:
+                    continue
+            elif not re.match(r"^(?:紫金港(?:校区)?)?(?:" + aliases + r")(?=[\d -])", rid):
                 continue
             kind = column(("教室类型", "场地类型", "类型"))
-            if kind is not None and (kind >= len(cells) or "讲授" not in cells[kind]):
+            if kind is not None and (kind >= len(cells) or cells[kind].removesuffix("教室") != rules.room_type):
                 continue
             actions = row.get_by_text(exact("借用"))
             if actions.count() != 1 or not actions.first.is_visible() or not actions.first.is_enabled():
@@ -564,13 +583,53 @@ class Portal:
         self.pw = self.ctx = self.page = None
         self.stage = "启动浏览器"
         self.loan_url = LOAN
+        self.rules = load_booking_rules(Path(__file__).resolve().parents[2] / "config/default.json")
 
-    def close(self):
+    def checkpoint(self):
+        if self.ctx:
+            try:
+                remember(self.ctx, self.directory / "profile")
+            except Exception:
+                # A window may have closed between the timer and the read.
+                # Never let session maintenance interrupt a booking or log tokens.
+                if self.ctx:
+                    print("本次登录会话未能保存，下次可能需要重新认证。", flush=True)
+
+    def close(self, save=True):
+        if self.ctx:
+            if save:
+                self.checkpoint()
         if self.ctx:
             self.ctx.close()
         if self.pw:
             self.pw.stop()
         self.ctx = self.pw = self.page = None
+
+    def forget(self):
+        import shutil
+        self.close(save=False)
+        profile = self.directory / "profile"
+        if profile.exists():
+            shutil.rmtree(profile)
+
+    def entry(self, vpn=False):
+        """Focus an existing loan tab without reloading an unfinished form."""
+        pages = list(reversed(self.ctx.pages)) if self.ctx else []
+        address = (self.loan_url if self.loan_url != LOAN else VPN + "/") if vpn else LOAN
+        for page in pages:
+            url = urlsplit(page.url)
+            if url.scheme != "https" or url.netloc != (VPN if vpn else JX)[8:]:
+                continue
+            if trusted(page, JX) and url.path.rstrip("/").endswith("/zypt/teacher/roomLoan"):
+                self.page = page
+                page.bring_to_front()
+                return
+        for page in pages:
+            if ((vpn and trusted(page, VPN) and not trusted(page, ONE) and not trusted(page, JX))
+                    or (not vpn and page.url.startswith("https://zjuam.zju.edu.cn/"))):
+                page.bring_to_front()
+                return
+        self.open(address)
 
     def open(self, address=LOAN):
         self.stage = "打开教室借用页"
@@ -583,6 +642,10 @@ class Portal:
                 locale="zh-CN", timezone_id="Asia/Shanghai")
             self.ctx.on("close", self.disconnected)
             self.ctx.set_default_timeout(3500)
+            try:
+                restore(self.ctx, self.directory / "profile")
+            except Exception:
+                print("无法恢复上次登录，请在学校窗口重新认证。", flush=True)
         self.page = next((p for p in self.ctx.pages if p.url == "about:blank"), None) or self.ctx.new_page()
         res = self.page.goto(address, wait_until="domcontentloaded", timeout=30000)
         if res and res.status >= 400:
@@ -598,12 +661,17 @@ class Portal:
         pages = [p for p in self.ctx.pages if trusted(p, origin)]
         if not pages:
             raise Pause("请在学校窗口完成登录或二次认证，再继续。")
+        loans = [p for p in pages if urlsplit(p.url).path.rstrip("/").endswith("/zypt/teacher/roomLoan")]
+        if loans:
+            return self.page if self.page in loans else loans[-1]
         return pages[-1]
 
     def search(self, day, manual=False):
         from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
         self.stage = "定位教室借用窗口"
+        if not manual and not (self.ctx and any(trusted(p, JX) for p in self.ctx.pages)):
+            self.entry(vpn=self.loan_url != LOAN)
         page = self.current(JX)
         page.bring_to_front()
         self.room_pages = {}
@@ -630,12 +698,12 @@ class Portal:
         page.locator(".ant-spin-spinning:visible,.el-loading-mask:visible").first.wait_for(
             state="hidden", timeout=12000)
         require_session(page)
-        self.stage = "选择北三教学楼"
-        fill(page, "教学楼", "北三教学楼", select=True)
-        self.stage = "选择讲授型教室"
-        fill(page, "教室类型", "讲授型", select=True)
+        self.stage = "选择" + self.rules.building
+        fill(page, "教学楼", self.rules.building, select=True)
+        self.stage = "选择教室类型"
+        fill(page, "教室类型", self.rules.room_type, select=True)
         self.stage = "填写座位数"
-        fill(page, "座位数", 30, 100)
+        fill(page, "座位数", self.rules.min_seats, self.rules.max_seats)
         self.stage = "选择日期和节次"
         if page.locator(".jc-box button:visible").count():
             set_time(page, day)
@@ -649,19 +717,18 @@ class Portal:
     def _read_results(self, page, day, manual):
         self.stage = "读取可借教室"
         self.page = page
-        if urlsplit(page.url).netloc == VPN[8:]:
-            self.loan_url = VPN + urlsplit(page.url).path
-        else:
-            self.loan_url = LOAN
+        route = VPN + urlsplit(page.url).path
+        self.loan_url = route if trusted(page, VPN) and valid_loan(route) else LOAN
+        self.checkpoint()
         if page.locator(".jc-box button:visible").count():
             verify_time(page, day)
             page.locator(".ant-spin-spinning:visible").first.wait_for(state="hidden")
             if page.locator(".cards .card:visible").count():
-                rooms, self.room_pages = collect_cards(page, manual)
+                rooms, self.room_pages = collect_cards(page, manual, self.rules)
                 return rooms
             if page.get_by_text(re.compile(r"^共\s*0\s*条$")).count():
                 return {}
-        rows = read_rows(page)
+        rows = read_rows(page, self.rules)
         if not rows and not page.get_by_text(re.compile("暂无数据|没有符合|无可用教室")).count():
             raise Pause("未识别可借表格，请检查筛选条件、表头与借用按钮。")
         return {rid: seats for rid, (seats, _) in rows.items()}
@@ -675,9 +742,9 @@ class Portal:
         if self.room_pages:
             verify_time(self.page, self.day)
             goto_page(self.page, self.room_pages[rid])
-            rows = card_rows(self.page)
+            rows = card_rows(self.page, self.rules)
         else:
-            rows = read_rows(self.page)
+            rows = read_rows(self.page, self.rules)
         if rid not in rows or rows[rid][0] != seats:
             raise Pause("可借教室已变化，请重新查询。")
         if self.room_pages:
