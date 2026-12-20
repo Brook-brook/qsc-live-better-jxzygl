@@ -71,8 +71,42 @@ function reset() {
   $("next").hidden = $("preview").hidden = true;
   draw();
 }
+const filterKeys = ["building","min_seats","max_seats"];
+function setFilters(data) {
+  for (const key of filterKeys) $(key).value = data[key];
+}
+function filters() {
+  return {building:$("building").value, min_seats:$("min_seats").valueAsNumber, max_seats:$("max_seats").valueAsNumber};
+}
+function changed() {
+  const f = filters();
+  return filterKeys.some(k=>f[k]!==state.filters[k]);
+}
+function describe(f) {
+  return f.building+"、"+state.roomType+"、"+f.min_seats+"–"+f.max_seats+" 座";
+}
+async function saveFilters() {
+  const f = filters();
+  if (!["min_seats","max_seats"].every(k=>$(k).validity.valid) || f.min_seats>f.max_seats)
+    return {error:true,msg:"座位数请输入 1–9999 的整数，最少座位不能超过最多座位。"};
+  if (state.plan==="auto" && !confirm("修改条件将关闭每周自动提交，保存后需重新授权。继续？"))
+    return {error:true,msg:"未保存，计划仍使用原条件。"};
+  const r = await api("filters",{filters:f});
+  if (!r.error) {
+    state = await api("state");
+    $("plan").value = state.plan;
+    setFilters(state.filters);
+    reset();
+  }
+  return r;
+}
 function draw() {
   const demo = mode === "demo", day = $("day").value;
+  const dirty = changed();
+  $("saveFilters").disabled = !dirty;
+  $("filterInfo").textContent = state.roomType+" · "+(dirty?"待保存":"已保存");
+  $("defaults").disabled = Boolean(offer) || filterKeys.every(k=>filters()[k]===state.defaults[k]);
+  for (const key of filterKeys) $(key).disabled=Boolean(offer);
   $("headline").textContent = day.replaceAll("-"," / ");
   $("query").disabled = !$("day").validity.valid;
   $("manual").disabled = $("query").disabled;
@@ -84,9 +118,9 @@ function draw() {
   $("demo").classList.toggle("active",demo);
   $("live").classList.toggle("active",!demo);
   $("manual").hidden = demo;
-  $("query").textContent = demo ? "查询模拟教室" : "查询学校教室";
+  $("query").textContent = (dirty?"保存并":"")+(demo ? "查询模拟教室" : "查询学校教室");
   $("help").textContent = demo ? "使用模拟数据，不连接学校，也不会提交申请。" :
-    "先点学校登录，校外可选 WebVPN。若自动查询失败，在学校窗口手动设置日期和全部条件，点击查询后读取当前页。";
+    "查询会尝试复用上次登录。首次校外使用请点 WebVPN，进入教室借用页。若自动查询失败，可在学校窗口按相同条件查询后读取当前页。";
   $("prepare").textContent = demo ? "生成演练草稿" : "填写学校借用表单";
   $("prepare").disabled = !selected || Boolean(offer);
   $("shuffle").disabled = !search || search.rooms.length < 2 || Boolean(offer);
@@ -108,7 +142,11 @@ function draw() {
 async function query(cmd) {
   reset();
   if (!$("day").validity.valid) return {error:true,msg:"请选择今天或之后的周六。"};
-  const r = await api(cmd);
+  if (changed()) {
+    const saved = await saveFilters();
+    if (saved.error) return saved;
+  }
+  const r = await api(cmd,{filters:state.filters});
   if (!r.error) { search = r; selected = r.chosen; }
   draw();
   return r;
@@ -187,10 +225,13 @@ $("logs").onclick=()=>{tab("logs");refresh();};
 $("refresh").onclick=()=>refresh();
 $("vpn").onclick=()=>task(()=>api("vpn"));
 $("login").onclick=()=>task(()=>api("login"));
-$("day").onchange=()=>{reset(); if(mode==="demo")task(()=>query(mode));};
+for (const k of filterKeys) $(k).oninput=reset;
+$("defaults").onclick=()=>{setFilters(state.defaults);reset();};
+$("saveFilters").onclick=()=>task(saveFilters);
+$("day").onchange=()=>{reset(); if(mode==="demo" && !changed())task(()=>query(mode));};
 $("query").onclick=()=>task(()=>query(mode));
-$("manual").onclick=()=>{if(confirm("已在学校确认北三教学楼、讲授型、30–100 座、"+$("day").value+" 第 11–13 节，并完成查询？")) task(()=>query("manual"));};
-for (const id of ["live","demo"]) $(id).onclick=()=>{if (mode!==id){mode=id;reset();if(id==="demo")task(()=>query(mode));}};
+$("manual").onclick=()=>{if(confirm("已在学校确认"+describe(filters())+"、"+$("day").value+" 第 11–13 节，并完成查询？")) task(()=>query("manual"));};
+for (const id of ["live","demo"]) $(id).onclick=()=>{if (mode!==id){mode=id;reset();if(id==="demo" && !changed())task(()=>query(mode));}};
 $("profile").onsubmit=e=>{
   e.preventDefault();
   task(async()=>{
@@ -201,17 +242,28 @@ $("profile").onsubmit=e=>{
 };
 $("plan").onchange=()=>task(async()=>{
   const plan=$("plan").value;
-  const authorize=plan==="auto" ? prompt("每周一 08:00 将使用已保存的活动资料，随机选择当周六北三教学楼讲授型教室（30–100 座）第 11–13 节，向学校提交真实申请。请先完成一次人工验证。输入「确认每周自动提交」授权，取消则不启用。") : "";
-  const r=await api("plan",{plan,authorize});
+  if (plan!=="off" && changed()) {
+    $("plan").value=state.plan;
+    return {error:true,msg:"请先保存教室条件，再启用每周计划。"};
+  }
+  const authorize=plan==="auto" ? prompt("每周一 08:00 将使用已保存的活动资料，随机选择当周六第 11–13 节的教室（"+describe(state.filters)+"），向学校提交真实申请。请先完成一次人工验证。输入「确认每周自动提交」授权，取消则不启用。") : "";
+  const r=await api("plan",plan==="off" ? {plan} : {plan,authorize,filters:state.filters});
   if(r.error) $("plan").value=state.plan;
   else state.plan=$("plan").value;
   return r;
 });
+$("forget").onclick=()=>{if(confirm("关闭学校窗口，清除学校与 WebVPN 登录并停用计划？请先保存未完成的内容。"))task(async()=>{
+  const r=await api("forget");
+  if(!r.error){state=await api("state");$("plan").value=state.plan;reset();}
+  return r;
+});};
 $("clear").onclick=()=>{if(confirm("清除本机人员资料和学校登录会话，同时停用计划？"))task(async()=>{
   const r=await api("clear");if(!r.error) location.reload();return r;
 });};
 task(async()=>{
   state=await api("state");
+  $("building").replaceChildren(...state.buildings.map(name=>el("option",name)));
+  setFilters(state.filters);
   $("day").value=state.day; $("day").step="7"; $("day").min=state.day;
   $("plan").value=state.plan; drawProfile();
   await query("demo");

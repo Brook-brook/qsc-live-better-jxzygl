@@ -38,6 +38,39 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(str(saturday(MON.date())), DAY)
         self.assertEqual(str(saturday(date(2026, 12, 20))), DAY)
 
+    def test_saved_filters_and_route_survive_restart(self):
+        from qsc_live_better.portal import VPN
+        original = self.call("state")["filters"]
+        self.assertEqual(original, dict(building="北三教学楼", min_seats=30, max_seats=100))
+        old = self.call("demo")
+        self.call("save", data=PROFILE)
+        self.call("plan", plan="auto", authorize="确认每周自动提交")
+        custom = dict(building="西二教学楼", min_seats=110, max_seats=110)
+        self.call("filters", filters=custom)
+        self.assertEqual(self.desk.state()["plan"], "off")
+        self.assertTrue(self.call("prepare", key=old["key"], room=old["chosen"])["error"])
+        self.assertTrue(self.call("demo", filters=original)["error"])
+        self.portal.search.return_value = {"西2-201":109,"西2-202":110,"西2-203":111}
+        self.portal.loan_url = VPN + "/https/example/zypt/teacher/roomLoan"
+        self.assertEqual(self.call("manual")["rooms"], [{"name":"西2-202","seats":110}])
+        reopened = Desk(Path(self.desk.db.execute("PRAGMA database_list").fetchone()[2]).parent)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.state()["filters"], custom)
+        self.assertEqual(reopened.portal.rules.building, custom["building"])
+        self.assertEqual(reopened.portal.loan_url, self.portal.loan_url)
+        self.assertIn(custom["building"], reopened.run("demo", {"day":DAY})["chosen"])
+        reopened.run("forget", {})
+        self.assertEqual(reopened.state()["profile"], PROFILE)
+        self.assertEqual(reopened.state()["filters"], custom)
+        self.assertNotEqual(reopened.portal.loan_url, self.portal.loan_url)
+
+    def test_invalid_filters_do_not_change_settings(self):
+        original = self.call("state")["filters"]
+        for invalid in [dict(min_seats=True), dict(min_seats=0), dict(max_seats=29),
+                        dict(max_seats=10.5), dict(building="西"), dict(max_seats=10000)]:
+            self.assertTrue(self.call("filters", filters={**original, **invalid})["error"])
+        self.assertEqual(self.call("state")["filters"], original)
+
     def test_demo_never_calls_portal(self):
         self.assertEqual(self.prepare("demo")["preview"]["target_date"], DAY)
         self.assertFalse(self.portal.mock_calls)

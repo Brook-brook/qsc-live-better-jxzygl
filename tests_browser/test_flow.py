@@ -50,6 +50,60 @@ ACTIVITY_HTML = "".join(
 
 
 class BrowserTest(unittest.TestCase):
+    def test_session_restart_and_forget(self):
+        from qsc_live_better.portal import VPN
+        with tempfile.TemporaryDirectory() as tmp:
+            portal = Portal(Path(tmp), headless=True)
+            try:
+                portal.open("about:blank")
+                portal.ctx.add_cookies([dict(name="example", value="test", url=host+"/", httpOnly=True)
+                                        for host in (JX, VPN, ONE, "https://unrelated.example")])
+                portal.close()
+                saved = Path(tmp) / "profile/desk-session.json"
+                self.assertNotIn("unrelated", saved.read_text())
+                self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+                portal.open("about:blank")
+                self.assertEqual(len(portal.ctx.cookies([JX+"/", VPN+"/", ONE+"/"])), 3)
+                portal.ctx.clear_cookies()
+                portal.checkpoint()
+                self.assertFalse(saved.exists())
+                portal.forget()
+                self.assertFalse(saved.parent.exists())
+            finally:
+                portal.close()
+
+    def test_other_building_seats_and_reuse(self):
+        from dataclasses import replace
+        from qsc_live_better.portal import VPN
+        with tempfile.TemporaryDirectory() as tmp:
+            portal = Portal(Path(tmp), headless=True)
+            portal.rules = replace(portal.rules, building="西二教学楼", min_seats=101, max_seats=120)
+            portal.loan_url = VPN+"/https/example/zypt/teacher/roomLoan"
+            try:
+                portal.open("about:blank")
+                html = Path(__file__).with_name("cards.html").read_text()
+                html = html.replace("北三", "西二").replace("北3", "西2").replace("数：80", "数：120")
+                def offline(route):
+                    if route.request.url == portal.loan_url:
+                        route.fulfill(content_type="text/html; charset=utf-8", body=html)
+                    elif route.request.url == VPN+"/search":
+                        route.fulfill(body="ok")
+                    else:
+                        route.abort()
+                portal.ctx.route("**/*", offline)
+                self.assertEqual(portal.search(DAY), {"紫金港西2-101":120, "紫金港西2-102":120})
+                page = portal.page
+                portal.entry(vpn=True)
+                self.assertIs(page, portal.page)
+                self.assertEqual(len(portal.ctx.pages), 1)
+                self.assertEqual(page.locator(".ant-form-item").nth(2).locator("input").evaluate_all(
+                    "inputs=>inputs.map(i=>i.value)"), ["101","120"])
+                self.assertEqual(portal.search(DAY, manual=True), {"紫金港西2-102":120})
+                portal.prepare("紫金港西2-102", 120, PROFILE)
+                self.assertEqual(page.locator("textarea").input_value(), PROFILE["details"])
+            finally:
+                portal.close()
+
     def test_portal(self):
         with tempfile.TemporaryDirectory() as tmp:
             portal = Portal(Path(tmp), headless=True)
@@ -270,6 +324,23 @@ class BrowserTest(unittest.TestCase):
                     self.assertIn("未提交", page.inner_text("#preview"))
                     page.set_viewport_size({"width":375, "height":800})
                     self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                    page.select_option("#building", label="研究生教育综合楼")
+                    self.assertTrue(page.is_disabled("#prepare"))
+                    page.fill("#min_seats", "115")
+                    page.fill("#max_seats", "125")
+                    page.click("#query")
+                    page.wait_for_selector("#rooms button.selected")
+                    self.assertIn("研究生教育综合楼", page.inner_text("#rooms"))
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                    page.reload()
+                    page.wait_for_selector("#rooms button.selected")
+                    self.assertEqual(page.input_value("#building"), "研究生教育综合楼")
+                    self.assertEqual(page.input_value("#min_seats"), "115")
+                    page.click("#defaults")
+                    page.click("#saveFilters")
+                    page.wait_for_selector("#saveFilters:disabled")
+                    self.assertEqual(page.input_value("#building"), "北三教学楼")
+                    self.assertEqual(page.input_value("#max_seats"), "100")
                     page.click("#live")
                     self.assertTrue(page.is_disabled("#prepare"))
                     page.click("#people")

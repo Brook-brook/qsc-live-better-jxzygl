@@ -6,6 +6,7 @@ import os
 import subprocess
 import time
 import webbrowser
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from .desk import Desk, ROOT, now
@@ -59,10 +60,31 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, json.dumps(result, ensure_ascii=False).encode(), "application/json")
 
 
+def data_directory(root, home):
+    """Keep state across ZIP upgrades. Never merge two different booking histories."""
+    if os.getenv("QSC_HOME"):
+        return Path(os.environ["QSC_HOME"]).expanduser().resolve()
+    old, target = root / ".qsc", home / ".qsc-live-better"
+    if (old / "desk.sqlite").exists() or (old / "profile").exists():
+        if old.is_symlink() or target.exists() or target.is_symlink():
+            raise SystemExit("检测到旧资料和独立目录或链接。请用 QSC_HOME 指定要使用的资料目录，避免混用申请记录。")
+        if os.path.lexists(old / "profile/SingletonLock"):
+            raise SystemExit("旧浏览器资料仍被占用，请先退出旧工作台及其学校窗口。")
+        try:
+            old.rename(target)
+        except OSError:
+            raise SystemExit("未能迁移 .qsc。请先退出旧版，使用 QSC_HOME 指向原 .qsc 目录。") from None
+        print("已将原 .qsc 资料移至", target, flush=True)
+    return target
+
+
 def go_login(desk):
     credentials = [input("浙大账号："), getpass.getpass("密码（仅本次登录使用）：")]
     try:
-        process = subprocess.run([ROOT / ".qsc/login"], input=json.dumps(credentials), text=True,
+        binary = ROOT / ".qsc/login"
+        if not binary.exists():
+            binary = desk.portal.directory / "login"
+        process = subprocess.run([binary], input=json.dumps(credentials), text=True,
                                  capture_output=True, timeout=30, check=True)
         address = json.loads(process.stdout.splitlines()[-1])
         if not address.startswith(SERVICE + "&ticket=ST-"):
@@ -83,7 +105,7 @@ def main():
     os.umask(0o077)
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.address = f"127.0.0.1:{server.server_port}"
-        desk = server.desk = Desk(ROOT / ".qsc", args.headless)
+        desk = server.desk = Desk(data_directory(ROOT, Path.home()), args.headless)
         server.timeout = 1
         url = "http://" + server.address
         print("求是潮 · 教室预约  " + url + "  /  Ctrl+C 退出", flush=True)
@@ -96,6 +118,7 @@ def main():
             while True:
                 server.handle_request()
                 if time.monotonic() >= due:
+                    desk.portal.checkpoint()
                     desk.tick(now())
                     due = time.monotonic() + 20
         except KeyboardInterrupt:

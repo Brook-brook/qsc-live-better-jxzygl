@@ -4,17 +4,38 @@ import re
 import secrets
 import sqlite3
 import time
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from .application import build_application_draft, validate_application_draft
 from .config import load_booking_rules
 from .models import ActivityInfo, Room
-from .portal import Pause, Portal, ROLES, VPN
+from .portal import LOAN, Pause, Portal, ROLES, valid_loan
 from .room_filter import choose_room, filter_rooms
 from .schedule import BUSINESS_TIMEZONE, get_booking_date
 
 ROOT = Path(__file__).resolve().parents[2]
+BUILDINGS = ("北一教学楼", "北二教学楼", "北三教学楼", "北四教学楼",
+             "东一A教学楼", "东一B教学楼", "东二教学楼", "东六教学楼",
+             "西一教学楼", "西二教学楼", "西三教学楼", "蒙民伟楼", "研究生教育综合楼")
+
+
+def filters(rules):
+    return dict(building=rules.building, min_seats=rules.min_seats, max_seats=rules.max_seats)
+
+
+def with_filters(defaults, data):
+    if not isinstance(data, dict) or set(data) != set(filters(defaults)):
+        raise Pause("请填写完整的教室条件。")
+    if data["building"] not in (*BUILDINGS, defaults.building):
+        raise Pause("请选择紫金港校区的教学楼。")
+    low, high = data["min_seats"], data["max_seats"]
+    if type(low) is not int or type(high) is not int or not 1 <= low <= high <= 9999:
+        raise Pause("座位数需为 1–9999 的整数，最少座位不能超过最多座位。")
+    return replace(defaults, **data)
+
+
 DEFAULT = {
     "title": "产品研发中心例会", "details": "求是潮产品研发中心每周开展例会内训，申请教室借用",
     "phone": "", "count": "15", "college": "计算机科学与技术学院",
@@ -55,7 +76,12 @@ class Desk:
         CREATE TABLE IF NOT EXISTS requests(day TEXT PRIMARY KEY, room TEXT, title TEXT, state TEXT);
         """)
         self.portal = Portal(directory, headless)
-        self.rules = load_booking_rules(ROOT / "config/default.json")
+        self.defaults = load_booking_rules(ROOT / "config/default.json")
+        self.rules = with_filters(self.defaults, self.get("filters", filters(self.defaults)))
+        self.portal.rules = self.rules
+        address = self.get("route", LOAN)
+        if valid_loan(address):
+            self.portal.loan_url = address
         self.search = None
         self.pending = None
 
@@ -74,6 +100,8 @@ class Desk:
 
     def state(self):
         return dict(today=str(now().date()), day=str(saturday(now().date())),
+                    filters=filters(self.rules), defaults=filters(self.defaults), roomType=self.rules.room_type,
+                    buildings=list(dict.fromkeys((self.defaults.building, *BUILDINGS))),
                     profile=self.get("profile", DEFAULT), plan=self.get("plan", "off"),
                     events=[dict(r) for r in self.db.execute("SELECT * FROM events ORDER BY id DESC LIMIT 16")],
                     records=[dict(r) for r in self.db.execute("SELECT * FROM requests ORDER BY day DESC LIMIT 12")])
@@ -81,9 +109,14 @@ class Desk:
     def find(self, day, mode):
         self.search = self.pending = None
         demo = mode == "demo"
-        rows = {"演练 · 北三 301": 30, "演练 · 北三 305": 50, "演练 · 北三 312": 100,
-                "演练 · 北三 319": 120} if demo else self.portal.search(str(day), mode == "manual")
         rules = self.rules
+        if demo:
+            sizes = (rules.min_seats, (rules.min_seats + rules.max_seats) // 2, rules.max_seats)
+            rows = {f"演练 · {rules.building} {301+i}": n for i, n in enumerate(sizes)}
+        else:
+            rows = self.portal.search(str(day), mode == "manual")
+            if valid_loan(self.portal.loan_url):
+                self.save("route", self.portal.loan_url)
         candidates = filter_rooms(
             (Room(k, rules.building, rules.room_type, n, {day: rules.required_periods})
              for k, n in rows.items()), rules, day)
@@ -104,6 +137,20 @@ class Desk:
     def act(self, cmd, body):
         if cmd == "state":
             return self.state()
+        if cmd == "filters":
+            rules = with_filters(self.defaults, body["filters"])
+            if rules == self.rules:
+                return dict(msg="教室条件未变化")
+            auto = self.get("plan") == "auto"
+            if auto:
+                self.save("plan", "off")
+            self.save("filters", filters(rules))
+            self.portal.rules = self.rules = rules
+            self.pending = self.search = None
+            return dict(msg=f"已保存 {rules.building} · {rules.min_seats}–{rules.max_seats} 座"
+                        + ("，自动提交已关闭，请重新授权" if auto else ""))
+        if "filters" in body and body["filters"] != filters(self.rules):
+            raise Pause("教室条件已变更，请刷新工作台后再操作。")
         if cmd == "save":
             validate(body["data"])
             auto_disabled = self.get("plan") == "auto"
@@ -113,15 +160,16 @@ class Desk:
             self.save("profile", body["data"])
             self.pending = None
             return dict(msg="活动资料已保存在本机" + ("，自动提交已关闭" if auto_disabled else ""))
-        if cmd == "clear":
+        if cmd in ("clear", "forget"):
             self.save("plan", "off")
-            self.save("profile", DEFAULT)
+            self.save("route", LOAN)
+            self.portal.loan_url = LOAN
+            if cmd == "clear":
+                self.save("profile", DEFAULT)
             self.search = self.pending = None
-            self.portal.close()
-            import shutil
-            profile = self.portal.directory / "profile"
-            if profile.exists():
-                shutil.rmtree(profile)
+            self.portal.forget()
+            if cmd == "forget":
+                return dict(msg="已清除学校与 WebVPN 会话并停止计划，保留活动资料与申请记录")
             return dict(msg="已删除本机登录会话与人员资料，保留防重复记录")
         if cmd == "plan":
             mode = body["plan"]
@@ -135,12 +183,9 @@ class Desk:
             return dict(msg={"off": "定时任务已关闭", "demo": "已启用每周演练",
                              "auto": "已授权每周自动提交，请确保学校会话有效",
                              "live": "已启用周一查房与审核检查，提交需手动确认"}[mode])
-        if cmd == "vpn":
-            self.portal.open(VPN + "/")
-            return dict(msg="请在新窗口登录 WebVPN 并进入教室借用页，再返回这里查询")
-        if cmd == "login":
-            self.portal.open()
-            return dict(msg="请在工作台新开的 Chromium 中登录。日常 Chrome 的登录状态不共享。")
+        if cmd in ("vpn", "login"):
+            self.portal.entry(vpn=cmd == "vpn")
+            return dict(msg="已打开学校窗口。若出现认证提示，请登录后进入教室借用页。")
         day = date.fromisoformat(body["day"])
         if day.isoweekday() != 6:
             raise Pause("请选择周六。")
@@ -288,8 +333,6 @@ class Desk:
             except Exception:
                 self.log("自动预约中止，请核对登录状态与学校记录，勿重复提交")
             return
-        if plan == "live" and self.run("login", {}).get("error"):
-            return
         result = self.run(plan, {"day": str(day)})
         if result.get("chosen") and plan == "demo":
             self.run("prepare", dict(day=str(day), key=result["key"], room=result["chosen"]))
@@ -299,7 +342,7 @@ class Desk:
         data = self.get("profile", DEFAULT)
         validate(data)
         self.portal.check_conflicts(day)
-        self.portal.open()
+        self.portal.open(self.portal.loan_url)
         found = self.run("live", {"day": day})
         if not found.get("chosen"):
             return
