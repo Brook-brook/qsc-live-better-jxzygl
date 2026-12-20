@@ -1,0 +1,112 @@
+"""Offline integration tests. All school traffic is intercepted, no credential input."""
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from http.server import HTTPServer
+from unittest.mock import Mock
+
+from playwright.sync_api import sync_playwright
+
+from qsc_live_better.desk import DEFAULT, Desk
+from qsc_live_better.portal import JX, ONE, LOAN, Portal, ROLES
+from qsc_live_better.server import Handler
+
+DAY = "2026-12-26"
+PROFILE = {k: v or ("13900000000" if "phone" in k.lower() else "示例人员") for k, v in DEFAULT.items()}
+
+
+def group(name, html):
+    return f'<div class="el-form-item"><label>{name}</label>{html}</div>'
+
+
+def select(value):
+    return f'<select><option>{value}</option></select>'
+
+
+LOAN_HTML = "".join([
+    group("教学楼", select("北三教学楼")), group("教室类型", select("讲授型教室")),
+    group("座位数", "<input><input>"), group("起止时间", "<input><input>"),
+    group("节次", select("第11节")+select("第13节")),
+    """<button onclick="fetch('/rows').then(r=>r.text()).then(t=>document.querySelector('tbody').innerHTML=t)">查询</button>
+    <table><thead><tr><th>教室</th><th>座位数</th></tr></thead><tbody></tbody></table>""",
+    group("联系电话", "<input>"), group("借用原因", select("活动")),
+    group("详细理由", "<textarea></textarea>"), group("借用事项全称", "<input>"),
+    f"""<button onclick="location.href='{ONE}/infoplus/form/123/render'">下一步</button>
+    <button onclick="document.querySelector('tbody').innerHTML='<tr><td>北三301</td><td>{DAY}</td><td>例会</td><td>审核中</td></tr>'">本人借用记录</button>""",
+])
+ACTIVITY_HTML = "".join(
+    f'<input id="field{code}" value="示例人员"><input id="field{code}SJHM">' for _, code, _ in ROLES
+) + "".join(
+    f'<input type="radio" name="field{code}" value="{v}">' for code, v in
+    [("SFQTXY", 1), ("SFXWRY", 2), ("SFGAT", 2), ("SFYWJ", 2)]
+) + f"""<input id="fieldQTXYRS"><input id="fieldQTXYSJXY"><p>北三301 {DAY}</p>
+<button onclick="this.innerText='提交成功'">提交</button>"""
+
+
+class BrowserTest(unittest.TestCase):
+    def test_portal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            portal = Portal(Path(tmp), headless=True)
+            try:
+                portal.open("about:blank")
+                pages = {LOAN: LOAN_HTML, JX+"/rows": '<tr><td>北三301</td><td>45</td><td><button>借用</button></td></tr>',
+                         ONE+"/infoplus/form/123/render": ACTIVITY_HTML}
+                def offline(route):
+                    if route.request.url in pages:
+                        route.fulfill(content_type="text/html; charset=utf-8", body=pages[route.request.url])
+                    else:
+                        route.abort()
+                portal.ctx.route("**/*", offline)
+                portal.open()
+                self.assertEqual(portal.search(DAY), {"北三301": 45})
+                portal.prepare("北三301", 45, PROFILE)
+                portal.advance()
+                portal.activity(PROFILE)
+                self.assertEqual(portal.page.locator("#fieldQTXYRS").input_value(), "15")
+                portal.submit(DAY, "北三301")
+                self.assertEqual(portal.history(DAY, "北三301", "例会"), "审核中")
+            finally:
+                portal.close()
+
+    def test_desk(self):
+        with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Handler) as srv:
+            srv.address = f"127.0.0.1:{srv.server_port}"
+            # Handler uses the server thread's SQLite connection.
+            def serve():
+                srv.desk = Desk(Path(tmp), True)
+                srv.desk.portal = Mock()
+                try:
+                    srv.serve_forever()
+                finally:
+                    srv.desk.db.close()
+            worker = threading.Thread(target=serve, daemon=True)
+            worker.start()
+            try:
+                with sync_playwright() as pw:
+                    browser = pw.chromium.launch(executable_path=os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
+                    page = browser.new_page()
+                    page.set_default_timeout(6000)
+                    page.goto("http://"+srv.address)
+                    page.wait_for_selector("#rooms button.selected")
+                    page.click("#shuffle")
+                    page.click("#prepare")
+                    page.wait_for_selector("#preview")
+                    self.assertIn("未提交", page.inner_text("#preview"))
+                    page.set_viewport_size({"width":375, "height":800})
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                    page.click("#live")
+                    self.assertTrue(page.is_disabled("#prepare"))
+                    page.click("#people")
+                    for key, value in PROFILE.items():
+                        page.fill(f'[name="{key}"]', value)
+                    page.click("#profile .primary")
+                    page.wait_for_selector("#work")
+                    page.click("#logs")
+                    page.wait_for_selector("#events p")
+                    self.assertNotIn(PROFILE["phone"], page.inner_text("#events"))
+                    browser.close()
+            finally:
+                srv.shutdown()
+                worker.join()

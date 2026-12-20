@@ -1,0 +1,109 @@
+"""Loopback only. HTTP and the scheduler use a single event loop and browser."""
+import argparse
+import getpass
+import json
+import os
+import subprocess
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from .desk import Desk, ROOT, now
+from .portal import SERVICE
+
+WEB = ROOT / "src/qsc_live_better/web"
+ASSETS = {"/": ("index.html", "text/html"), "/desk.css": ("desk.css", "text/css"),
+          "/desk.js": ("desk.js", "text/javascript")}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(4)
+
+    def reply(self, status, data=b"", mime="text/plain"):
+        self.send_response(status)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.headers.get("Host") != self.server.address or self.path not in ASSETS:
+            return self.reply(404)
+        name, mime = ASSETS[self.path]
+        self.reply(200, (WEB / name).read_bytes(), mime)
+
+    def do_POST(self):
+        if (self.headers.get("Host") != self.server.address or self.path != "/api"
+                or self.headers.get("Origin") != "http://" + self.server.address
+                or self.headers.get("Content-Type") != "application/json"):
+            return self.reply(403)
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 < size <= 16384:
+                return self.reply(400)
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict) or not isinstance(body.get("cmd"), str):
+                return self.reply(400)
+        except ValueError:
+            return self.reply(400)
+        result = self.server.desk.run(body["cmd"], body)
+        self.reply(200, json.dumps(result, ensure_ascii=False).encode(), "application/json")
+
+
+def go_login(desk):
+    credentials = [input("浙大账号："), getpass.getpass("密码（仅本次登录使用）：")]
+    try:
+        process = subprocess.run([ROOT / ".qsc/login"], input=json.dumps(credentials), text=True,
+                                 capture_output=True, timeout=30, check=True)
+        address = json.loads(process.stdout.splitlines()[-1])
+        if not address.startswith(SERVICE + "&ticket=ST-"):
+            raise ValueError()
+        desk.portal.open(address)
+        print("已打开学校窗口，请核对登录结果。")
+    except Exception:
+        print("Go 登录未完成。请使用控制台中的学校网页登录。")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--go-login", action="store_true")
+    parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--no-open", action="store_true")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    os.umask(0o077)
+    with HTTPServer(("127.0.0.1", args.port), Handler) as server:
+        server.address = f"127.0.0.1:{server.server_port}"
+        desk = server.desk = Desk(ROOT / ".qsc", args.headless)
+        server.timeout = 1
+        url = "http://" + server.address
+        print("求是潮 · 教室预约  " + url + "  /  Ctrl+C 退出", flush=True)
+        try:
+            if args.go_login:
+                go_login(desk)
+            if not args.no_open and not args.headless:
+                webbrowser.open(url)
+            due = 0
+            while True:
+                server.handle_request()
+                if time.monotonic() >= due:
+                    desk.tick(now())
+                    due = time.monotonic() + 20
+        except KeyboardInterrupt:
+            pass
+        finally:
+            desk.portal.close()
+            desk.db.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -2,3 +2,8 @@ node_modules/
 playwright-report/
 test-results/
 __pycache__/
+.venv/
+.qsc/
+.env*
+*.local.json
+.DS_Store
