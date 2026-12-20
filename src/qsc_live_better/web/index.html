@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>求是潮 · 教室预约</title>
+<link rel="stylesheet" href="/desk.css">
+<script src="/desk.js" defer></script>
+<header><nav><b><svg viewBox="0 0 38 38" width="36" aria-hidden="true"><rect width="38" height="38" rx="12" fill="#136657"/><path d="M7 18 Q13 8 19 15 T31 12 M7 26 Q13 16 19 23 T31 20" fill="none" stroke="#bdf4c9" stroke-width="3.2"/></svg>求是潮 <span>教室预约</span></b>
+<div class="tabs"><button id="home" class="active">预约工作台</button><button id="people">活动资料</button><button id="logs">运行记录</button></div>
+<div class="auth"><button id="vpn" class="outline">WebVPN ↗</button> <button id="login" class="outline">学校登录 ↗</button></div></nav></header>
+<main>
+<section id="work">
+<div class="hero">
+<div><div class="eyebrow">紫金港校区　 /　 产品研发中心</div>
+<h1>周六例会教室</h1>
+<p><strong id="headline"></strong> <span>周六</span>　·　第 11 – 13 节</p></div>
+<svg viewBox="0 0 480 184" aria-hidden="true">
+<defs><pattern id="glass" width="24" height="26" patternUnits="userSpaceOnUse"><rect x="2" y="2" width="18" height="17" fill="#438479"/><path d="M11 2V19" stroke="#a1d7bc" stroke-width="2"/></pattern></defs>
+<circle cx="352" cy="79" r="67" fill="#fae6a0"/>
+<path d="M0 184Q153 42 264 110T480 70V184" fill="#b2dfc1"/>
+<path d="M103 184V61L172 29H368L395 48V184" fill="#6ba694"/>
+<path d="M172 29H368V184H172Z" fill="#fff8dc"/><path d="M179 56H359V180H179Z" fill="url(#glass)"/>
+<path d="M92 58L172 20H375V31H172L92 70Z" fill="#22695f"/>
+<path d="M79 174V104L128 84H245V184Z" fill="#529184"/>
+<path d="M128 84H246V184H128Z" fill="#fff8dc"/><path d="M136 108H235V184H136Z" fill="url(#glass)"/>
+<path d="M72 103L128 78H253V87H128L72 112Z" fill="#276d60"/>
+<g fill="#237566"><circle cx="55" cy="163" r="26"/><circle cx="383" cy="163" r="46"/><circle cx="449" cy="169" r="36"/></g>
+<g fill="#499c79"><circle cx="94" cy="156" r="32"/><circle cx="339" cy="171" r="29"/><circle cx="429" cy="155" r="34"/></g>
+<path d="M12 184Q66 144 160 184M290 184Q348 134 472 184" fill="#105b50"/>
+<path d="M29 65q9-4 16 5q1-9 14-10M53 33q6-3 11 3q3-7 11-7" fill="none" stroke="#478979" stroke-width="2"/>
+</svg></div>
+<div class="layout">
+<div>
+<article>
+<div class="line"><h2>查找教室</h2><div class="switch"><button class="active" id="demo">本地演练</button><button id="live">真实预约</button></div></div>
+<div class="filters">
+<label>预约日期<input id="day" type="date" required></label>
+<label>教学楼<strong>北三教学楼</strong></label><label>教室类型<strong>讲授型</strong></label><label>座位数<strong>30 – 100</strong></label>
+</div>
+<button class="primary wide" id="query">查询模拟教室</button>
+<p class="help" id="help"></p><button hidden id="manual" class="link">已在学校窗口按上述条件查询，读取当前页</button>
+</article>
+<article>
+<div class="line"><h2>可选教室 <small id="total"></small></h2><button class="link" id="shuffle">随机换一间 ↻</button></div>
+<div id="rooms"></div>
+</article>
+</div>
+<div>
+<article><div class="line"><h2>申请预览</h2><small id="badge">演练</small></div>
+<h3 id="room">尚未选择</h3>
+<dl><dt>预约时间</dt><dd id="slot"></dd><dt>活动名称</dt><dd id="title"></dd><dt>借用原因</dt><dd>活动</dd><dt>跨学院参与</dt><dd id="count"></dd></dl>
+<button class="wide primary" id="prepare" disabled>生成演练草稿</button>
+<button class="wide danger" hidden id="next"></button>
+<div id="preview" hidden></div>
+</article>
+<article><div class="line"><h2>每周计划</h2><small>北京时间</small></div>
+<p>周一 08:00　查询当周六教室</p><p>周一 15:00　检查本机申请记录</p>
+<select id="plan" aria-label="每周计划"><option value="off">关闭定时任务</option><option value="demo">启用本地演练</option><option value="live">只查房与检查审核</option><option value="auto">每周自动提交真实申请（实验）</option></select>
+<p class="help">需保持电脑唤醒和服务运行。默认关闭。请先手动验证再授权自动提交，学校登录失效会中止。</p></article>
+</div></div></section>
+<section id="settings" hidden><h1>活动资料</h1><article>
+<p>仅保存在此设备。跨学院参加已选「是」，校外、港澳台及外籍人员均为「否」，如有变化请在学校表单核实修改。</p>
+<form id="profile"><div id="fields"></div><button class="primary">保存活动资料</button> <button type="button" class="outline" id="clear">清除资料与学校会话</button></form></article></section>
+<section id="activity" hidden><h1>运行记录</h1>
+<article><div class="line"><h2>本机真实申请</h2><button id="refresh" class="link">刷新</button></div><div id="records"></div></article>
+<article><h2>最近操作</h2><div id="events"></div></article></section>
+<footer>QSC　/　Live Better　　 本机工作台 · 非校方系统</footer>
+</main>
+<output hidden id="notice" role="status"></output>
+</html>
