@@ -256,6 +256,61 @@ def read_rows(page):
     return result
 
 
+def activity_radio(page, code, answer):
+    return page.locator(
+        f'input[type=radio][value="{answer}"]:is([name="radioList-field{code}"],[name="field{code}"])'
+    )
+
+
+def select_info(field, value, label, department=None):
+    """Select2 keeps the account ID in the underlying select, not the person's name."""
+    page = field.page
+    def current():
+        return field.evaluate("e => (e.selectedOptions[0]?.textContent || '').trim()")
+    if current() == value:
+        return
+    if "select2-hidden-accessible" not in (field.get_attribute("class") or ""):
+        if department:
+            raise Pause(f"请在学校窗口手动选择{label}，核对单位后继续。")
+        put(field, value)
+        return
+    widget = field.locator("xpath=following-sibling::span[1]").get_by_role("combobox")
+    widget.click()
+    panel = page.locator(".select2-dropdown:visible")
+    try:
+        panel.wait_for(timeout=5000)
+        search = panel.locator("input.select2-search__field:visible")
+        if search.count():
+            search.fill(value)
+        options = panel.locator(
+            ".select2-results__option:visible:not(.loading-results):not([aria-disabled=true])"
+        )
+        if department:
+            # A name alone cannot distinguish people with the same name.
+            person = re.compile(r"(?<![\u3400-\u9fffA-Za-z])" + re.escape(value)
+                                + r"(?![\u3400-\u9fffA-Za-z])")
+            matches = options.filter(has_text=person).filter(has_text=department)
+        else:
+            matches = options.filter(has_text=exact(value))
+        matches.first.wait_for(timeout=6000)
+        if matches.count() != 1 or panel.locator(".select2-results__option--load-more:visible").count():
+            raise Pause("匹配不唯一。")
+        matches.click()
+        panel.wait_for(state="hidden")
+        if value not in current():
+            raise Pause("未选中。")
+    except Exception as exc:
+        if panel.count():
+            page.keyboard.press("Escape")
+        raise Pause(f"无法唯一匹配{label}，请在学校窗口手动选择并核对所在单位，再点「继续填表」。") from exc
+
+
+def submit_control(page):
+    # InfoPlus duplicates the command in a hidden toolbar and a collapsed menu.
+    return page.locator("a.command_button_content:visible,button:visible,[role=button]:visible").filter(
+        has_text=exact("提交"))
+
+
 class Portal:
     def __init__(self, directory, headless=False):
         self.directory, self.headless = directory, headless
@@ -340,6 +395,7 @@ class Portal:
         return {rid: seats for rid, (seats, _) in rows.items()}
 
     def prepare(self, rid, seats, data):
+        self.reopened = None
         self.stage = "填写借用信息"
         self.prepared_room = rid
         if not self.page or not trusted(self.page, JX):
@@ -391,43 +447,74 @@ class Portal:
             raise Pause("请只保留本次申请对应的一个 one.zju.edu.cn 表单窗口。")
         return pages[0]
 
+    def reopen(self, address, day, room):
+        if not re.fullmatch(r"https://one\.zju\.edu\.cn/infoplus/form/[0-9]+/render(?:\?theme=standard)?", address):
+            raise Pause("请粘贴 one.zju.edu.cn 上的教室借用申请原始链接。")
+        self.day, self.prepared_room, self.room_pages = day, room, {}
+        self.reopened = urlsplit(address).path
+        self.open(address)
+
     def activity(self, data):
         self.stage = "填写活动信息"
         page = self.form()
-        page.get_by_text(exact("提交")).first.wait_for(timeout=12000)
-        if self.room_pages:
+        reopened = getattr(self, "reopened", None)
+        if reopened and urlsplit(page.url).path != reopened:
+            raise Pause("当前表单与恢复链接不同，请核对申请。")
+        self.stage = "等待可编辑的活动负责人字段"
+        # Do not wait for a submit action before the form has even been filled.
+        try:
+            page.locator(
+                'select[name="fieldHDFZR"]:enabled,input[name="fieldHDFZR"]:visible:enabled,'
+                'input#fieldHDFZR:visible:enabled'
+            ).first.wait_for(state="attached", timeout=30000)
+        except Exception as exc:
+            raise Pause("未找到可编辑的活动负责人字段，请核对登录、表单权限和加载状态，勿重新借用。") from exc
+        if self.room_pages or reopened:
             visible = page.locator("body").inner_text() + " " + page.locator(
                 "input:visible,textarea:visible").evaluate_all("els=>els.map(e=>e.value).join(' ')")
-            if self.day not in visible or self.prepared_room not in visible:
+            if (self.day not in visible or self.prepared_room not in visible
+                    or (reopened and not re.search(r"第\s*11\s*[-~至]\s*13\s*节", visible))):
                 raise Pause("无法匹配活动页的日期或教室，请在学校窗口核对后手动填表。")
         for key, code, label in ROLES:
             self.stage = "选择" + label
             fields = controls(page, label, code)
             if len(fields) != 1:
                 raise Pause("请在学校表单核对" + label + "。")
-            if fields[0].input_value().strip() != data[key]:
+            if fields[0].evaluate("e=>e.tagName") == "SELECT":
+                select_info(fields[0], data[key], label, data[key+"Dept"])
+            elif fields[0].input_value().strip() != data[key]:
                 fields[0].fill(data[key])
                 page.wait_for_timeout(700)
                 choices = page.locator('.ui-menu-item:visible,[role=option]:visible,.select2-results__option:visible')
                 match = choices.filter(has_text=data[key]).filter(has_text=data[key+"Dept"])
                 unique(match, label + "及所在单位").click()
+            self.stage = "填写" + label + "所在单位"
             units = controls(page, label+"所在单位", code+"SZXY")
             if len(units) == 1:
                 unit = units[0]
                 if unit.evaluate("e=>e.tagName") == "SELECT":
-                    put(unit, data[key+"Dept"])
+                    select_info(unit, data[key+"Dept"], label+"所在单位")
                 elif unit.input_value().strip() != data[key+"Dept"]:
                     put(unit, data[key+"Dept"])
+            self.stage = "填写" + label + "手机号码"
             fill(page, label+"手机号码", data[key+"Phone"], code=code+"SJHM")
         self.stage = "填写参与信息"
         for code, answer in (("SFQTXY", "是"), ("SFXWRY", "否"), ("SFGAT", "否"), ("SFYWJ", "否")):
-            radio = page.locator(f'input[name="field{code}"][type=radio][value="{1 if answer=="是" else 2}"]')
+            radio = activity_radio(page, code, "1" if answer == "是" else "2")
             if radio.count() == 1:
                 radio.check()
             else:
                 fill(page, "是否.*", answer, select=True, code=code)
-        fill(page, "参与人数", data["count"], code="QTXYRS")
-        fill(page, "涉及学院", data["college"], code="QTXYSJXY")
+        for code, label, value in (("QTXYRS", "参与人数", data["count"]),
+                                   ("QTXYSJXY", "涉及学院", data["college"])):
+            self.stage = "填写" + label
+            field = page.locator(f'#field{code}:visible,[name="field{code}"]:visible')
+            field.first.wait_for(timeout=5000)
+            item = unique(field, label)
+            if item.evaluate("e=>e.tagName") == "SELECT":
+                select_info(item, value, label)
+            else:
+                put(item, value)
         self.page = page
 
     def submit(self, day, room):
@@ -439,7 +526,7 @@ class Portal:
             "input:visible,textarea:visible").evaluate_all("els=>els.map(e=>e.value).join(' ')")
         if day not in visible or room not in visible:
             raise Pause("未能核对日期与教室，请在学校窗口手动核实。")
-        button(page, "提交").click()
+        unique(submit_control(page), "可见的提交按钮").click()
         page.get_by_text(re.compile("提交成功|申请成功|办理成功")).first.wait_for(timeout=10000)
 
     def verify_activity(self, data, room, day):
@@ -459,7 +546,8 @@ class Portal:
                     "e=>(e.selectedOptions?.[0]?.text || e.value).trim()") != data[key+name]:
                     raise Pause(f"{label}信息无法核实，已停止自动提交。")
         for code, answer in (("SFQTXY", "1"), ("SFXWRY", "2"), ("SFGAT", "2"), ("SFYWJ", "2")):
-            if page.locator(f'input[name="field{code}"][value="{answer}"]:checked').count() != 1:
+            radio = activity_radio(page, code, answer)
+            if radio.count() != 1 or not radio.is_checked():
                 raise Pause("无法核实参加范围，已停止自动提交。")
         for code, key in (("QTXYRS", "count"), ("QTXYSJXY", "college")):
             if unique(page.locator(f'#field{code},[name="field{code}"]'), "参与情况").input_value() != data[key]:

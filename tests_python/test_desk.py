@@ -148,3 +148,18 @@ class DeskTest(unittest.TestCase):
         self.desk.tick(MON)
         self.portal.submit.assert_not_called()
         self.assertIsNotNone(self.desk.record(DAY))
+
+    def test_resume_after_restart_without_new_booking(self):
+        address = "https://one.zju.edu.cn/infoplus/form/123/render?theme=standard"
+        self.assertTrue(self.call("reopen", address=address)["error"])
+        first = self.prepare()
+        self.portal.activity.side_effect = TimeoutError()
+        self.call("advance", token=first["token"])
+        self.desk.pending = None
+        self.portal.activity.side_effect = None
+        restored = self.call("reopen", address=address)
+        self.assertEqual(restored["action"], "resume")
+        second = self.call("resume", token=restored["token"])
+        self.assertEqual(second["action"], "submit")
+        self.portal.advance.assert_called_once()
+        self.portal.submit.assert_not_called()

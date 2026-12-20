@@ -161,6 +161,17 @@ class Desk:
             return dict(msg="本机防重锁已解除，未更改学校记录")
         if day < now().date():
             raise Pause("日期已过，请重新选择。")
+        if cmd == "reopen":
+            record = self.record(day)
+            if not record or record["state"] != "待核对活动表单":
+                raise Pause("仅能恢复本机尚待填写的活动表单。")
+            data = self.get("profile", DEFAULT)
+            validate(data)
+            if data["title"] != record["title"]:
+                raise Pause("活动名称与原记录不符。")
+            self.pending = self.search = None
+            self.portal.reopen(body["address"].strip(), str(day), record["room"])
+            return self.offer("resume", day, record["room"], "请在学校窗口核对原申请和登录状态，再点「继续填表」")
         if cmd in ("demo", "live", "manual"):
             return self.find(day, cmd)
         if cmd == "prepare":

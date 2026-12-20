@@ -126,6 +126,21 @@ function records() {
       if (prompt("请先在学校确认没有生效或在审的申请。解除只删除本机记录。输入 "+row.day+" 确认。")===row.day)
         refresh("release",{day:row.day,confirm:row.day});
     };
+    if (row.state==="待核对活动表单") {
+      const reopen = el("button","恢复原表单");
+      reopen.className = "link";
+      reopen.onclick = () => {
+        const address = prompt("粘贴这条记录对应的 one.zju.edu.cn 活动申请链接。此操作只打开原表单，不重新借用。");
+        if (!address) return;
+        task(async()=>{
+          const result = await api("reopen",{day:row.day,address});
+          if (result.error) return result;
+          tab("home"); mode="live"; $("day").value=row.day; reset(); selected=row.room;
+          return step(result);
+        });
+      };
+      block.append(reopen);
+    }
     block.append(check,release); $("records").append(block);
   }
 }

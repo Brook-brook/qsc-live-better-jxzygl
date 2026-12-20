@@ -94,6 +94,53 @@ class BrowserTest(unittest.TestCase):
             finally:
                 portal.close()
 
+    def test_infoplus_duplicates_and_select2(self):
+        address = ONE+"/infoplus/form/123/render?theme=standard"
+        html = f"""
+            <div hidden><a class="command_button_content">提交</a></div>
+            <div hidden><a>提交</a></div><p>紫金港北3-101 {DAY} 第11-13节</p>
+            <a class="command_button_content" onclick="this.innerText='提交成功'"><nobr>提交</nobr></a>
+            <script>
+            function choose(box) {{
+              const field=box.parentElement.previousElementSibling;
+              const menu=document.createElement('div');
+              menu.className='select2-dropdown';
+              menu.innerHTML='<input class="select2-search__field"><div class="select2-results__option"></div>';
+              document.body.appendChild(menu);
+              const opt=menu.lastElementChild;
+              menu.firstChild.oninput=e=>opt.textContent=e.target.value+' ('+field.dataset.dept+')';
+              opt.onclick=()=>{{field.add(new Option(menu.firstChild.value,'id',true,true));menu.remove()}};
+            }}
+            </script>"""
+        for key, code, _ in ROLES:
+            unit = PROFILE[key+"Dept"]
+            html += f"""
+                <select name="field{code}" class="select2-hidden-accessible" data-dept="{unit}"><option></option></select>
+                <span class="select2"><span role="combobox" onclick="choose(this)">请选择</span></span>
+                <select name="field{code}SZXY"><option>{unit}</option></select>
+                <input name="field{code}SJHM">"""
+        for code in ("SFQTXY","SFXWRY","SFGAT","SFYWJ"):
+            for value in ("1","2"):
+                html += f'<input type="radio" name="radioList-field{code}" value="{value}">'
+        html += '<input name="fieldQTXYRS"><input name="fieldQTXYSJXY">'
+        with tempfile.TemporaryDirectory() as tmp:
+            portal = Portal(Path(tmp), headless=True)
+            try:
+                portal.open("about:blank")
+                portal.ctx.route("**/*", lambda route: route.fulfill(
+                    content_type="text/html; charset=utf-8", body=html)
+                    if route.request.url == address else route.abort())
+                portal.reopen(address, DAY, "紫金港北3-101")
+                portal.activity(PROFILE)
+                page = portal.page
+                self.assertTrue(page.locator('[name="radioList-fieldSFQTXY"][value="1"]').is_checked())
+                self.assertEqual(page.locator('[name="fieldHDFZR"]').input_value(), "id")
+                self.assertEqual(page.locator('[name="fieldQTXYSJXY"]').input_value(), PROFILE["college"])
+                self.assertEqual(page.locator(".command_button_content:visible").inner_text(), "提交")
+                portal.submit(DAY, "紫金港北3-101")
+            finally:
+                portal.close()
+
     def test_desk(self):
         with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Handler) as srv:
             srv.address = f"127.0.0.1:{srv.server_port}"
