@@ -85,9 +85,12 @@ function changed() {
 function describe(f) {
   return f.building+"、"+state.roomType+"、"+f.min_seats+"–"+f.max_seats+" 座";
 }
+function validSeats(f) {
+  return ["min_seats","max_seats"].every(k=>$(k).validity.valid) && f.min_seats<=f.max_seats;
+}
 async function saveFilters() {
   const f = filters();
-  if (!["min_seats","max_seats"].every(k=>$(k).validity.valid) || f.min_seats>f.max_seats)
+  if (!validSeats(f))
     return {error:true,msg:"座位数请输入 1–9999 的整数，最少座位不能超过最多座位。"};
   if (state.plan==="auto" && !confirm("修改条件将关闭每周自动提交，保存后需重新授权。继续？"))
     return {error:true,msg:"未保存，计划仍使用原条件。"};
@@ -100,6 +103,17 @@ async function saveFilters() {
   }
   return r;
 }
+function drawHero(day) {
+  // Saved profiles always include a phone number. The initial sample does not.
+  const title = state.profile.phone ? state.profile.title : "教室预约工作台";
+  $("heroTitle").textContent = title;
+  $("heroTitle").title = title;
+  $("headline").textContent = day ? day.replaceAll("-"," / ") : "请选择日期";
+  const f = filters();
+  $("heroBuilding").textContent = f.building;
+  const range = f.min_seats===f.max_seats ? f.min_seats : f.min_seats+"–"+f.max_seats;
+  $("heroSeats").textContent = validSeats(f) ? range+" 座" : "";
+}
 function draw() {
   const demo = mode === "demo", day = $("day").value;
   const dirty = changed();
@@ -107,7 +121,7 @@ function draw() {
   $("filterInfo").textContent = state.roomType+" · "+(dirty?"待保存":"已保存");
   $("defaults").disabled = Boolean(offer) || filterKeys.every(k=>filters()[k]===state.defaults[k]);
   for (const key of filterKeys) $(key).disabled=Boolean(offer);
-  $("headline").textContent = day.replaceAll("-"," / ");
+  drawHero(day);
   $("query").disabled = !$("day").validity.valid;
   $("manual").disabled = $("query").disabled;
   $("slot").textContent = day+" · 11–13 节";

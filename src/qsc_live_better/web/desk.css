@@ -21,7 +21,13 @@ main{padding-top:26px}
 .hero svg{position:absolute;height:100%;bottom:0;right:0;z-index:-1}
 .eyebrow{font-size:13px;letter-spacing:1.6px;color:#387a63;font-weight:600}
 h1{font-size:34px;letter-spacing:1px;margin:7px 0 15px;line-height:1.4}
-.hero p{font-size:16px}
+.hero h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hero p{font-size:16px;display:flex;flex-wrap:wrap;align-items:center;row-gap:2px}
+.hero p span:not(:empty)::before{content:"·";margin:0 10px}
+@media(min-width:651px){
+.hero>div{max-width:55%}
+.hero svg{max-height:184px;max-width:50%}
+}
 .layout{display:grid;grid-template-columns:1.68fr 1fr;gap:22px}
 article{background:white;padding:24px 26px;margin-bottom:20px;border:1px solid #e0e9e4;border-radius:17px;box-shadow:0 4px 8px #16402f03}
 h2{font-size:18px}
@@ -72,7 +78,7 @@ nav b span{display:none}
 }
 @media(max-width:650px){
 nav,main{padding:12px 14px}nav{flex-wrap:wrap}.tabs{order:3;width:100%;gap:0}.tabs button{flex:1;padding:8px 4px}
-.hero,article{padding:18px 16px;margin-bottom:14px}.hero{padding-bottom:74px}.hero svg{height:90px;right:-5px}
+.hero,article{padding:18px 16px;margin-bottom:14px}.hero{padding-bottom:90px}.hero svg{height:90px;right:-5px}
 h1{font-size:26px}.hero p{font-size:14px}.filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .filters #day,.filters select{padding:5px;font-size:13px}
 #rooms button{overflow-wrap:anywhere}#rooms span{flex-shrink:0}
