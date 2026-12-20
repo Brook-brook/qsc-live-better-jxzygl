@@ -10,7 +10,7 @@ from pathlib import Path
 from .application import build_application_draft, validate_application_draft
 from .config import load_booking_rules
 from .models import ActivityInfo, Room
-from .portal import Pause, Portal, ROLES
+from .portal import Pause, Portal, ROLES, VPN
 from .room_filter import choose_room, filter_rooms
 from .schedule import BUSINESS_TIMEZONE, get_booking_date
 
@@ -126,6 +126,9 @@ class Desk:
             self.save("plan", mode)
             return dict(msg={"off": "定时任务已关闭", "demo": "已启用每周演练",
                              "live": "已启用周一查房与审核检查，提交需手动确认"}[mode])
+        if cmd == "vpn":
+            self.portal.open(VPN + "/")
+            return dict(msg="请在新窗口登录 WebVPN 并进入教室借用页，再返回这里查询")
         if cmd == "login":
             self.portal.open()
             return dict(msg="请在独立窗口完成统一认证，然后回到此处查询")
@@ -137,7 +140,7 @@ class Desk:
             if not record:
                 raise Pause("本机无当日申请。")
             status = self.portal.history(str(day), record["room"], record["title"])
-            if status in ("审核通过", "审核未通过", "审核中"):
+            if status in ("审核通过", "审核未通过", "审核中", "已撤销"):
                 self.status(day, status)
             return dict(msg=f"{day} · {status}")
         if cmd == "release":

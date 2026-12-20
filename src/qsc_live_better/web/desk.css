@@ -71,3 +71,5 @@ h1{font-size:26px}.hero p{font-size:14px}.filters{grid-template-columns:1.35fr 1
 fieldset{grid-template-columns:1fr}.switch button{padding:6px}.line{gap:5px}h2{font-size:16px}
 #rooms button{gap:7px;padding:12px 8px;font-size:14px}#clear{margin-top:10px}
 }
+
+@media(max-width:490px){.auth button{padding:7px 8px;font-size:12px}nav b{font-size:17px;gap:6px}}

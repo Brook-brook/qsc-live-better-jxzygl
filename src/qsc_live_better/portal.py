@@ -1,12 +1,11 @@
 """Browser adapter. Keep all Playwright objects on the server's single worker."""
-import json
 import os
 import re
-import time
 from urllib.parse import urlsplit
 
 JX = "https://jxzygl.zju.edu.cn"
 ONE = "https://one.zju.edu.cn"
+VPN = "https://webvpn.zju.edu.cn"
 LOAN = JX + "/zypt/teacher/roomLoan"
 SERVICE = JX + "/zypt/loading?redirect=/teacher/roomLoan"
 ROLES = (("leader", "HDFZR", "活动负责人"), ("organizer", "HDZZZ", "活动组织者"),
@@ -19,11 +18,19 @@ class Pause(Exception):
 
 def trusted(page, origin):
     u = urlsplit(page.url)
-    return u.scheme == "https" and u.netloc == origin[8:]
+    if u.scheme != "https":
+        return False
+    if u.netloc == origin[8:]:
+        return True
+    # WebVPN routes multiple sites on one host. Accept only explicitly selected paths.
+    if u.netloc != VPN[8:]:
+        return False
+    path = {JX: r"/zypt/teacher/roomLoan/?", ONE: r"/infoplus/form/[0-9]+/render/?"}.get(origin)
+    return bool(path and re.fullmatch(r"/https/[^/]+" + path, u.path))
 
 
 def exact(text):
-    return re.compile(r"^\s*" + re.escape(text) + r"\s*$")
+    return re.compile(r"^\s*" + r"\s*".join(map(re.escape, text)) + r"\s*$")
 
 
 def unique(loc, hint):
@@ -44,7 +51,7 @@ def controls(page, label, code=""):
         items = [x for x in named.all() if x.is_visible()]
         if items:
             return items
-    match = re.compile(r"^\s*[*＊]?\s*" + label + r"\s*[:：]?\s*$")
+    match = re.compile(r"^\s*[*＊]?\s*(?:" + label + r")\s*[:：]?\s*$")
     group = page.locator('.el-form-item,.ant-form-item,.form-group,tr').filter(
         has=page.locator('label,th,td,.el-form-item__label').filter(has_text=match))
     fields = group.locator(selector)
@@ -61,6 +68,8 @@ def put(field, value, select=False):
         if len(choices) != 1:
             raise Pause("未找到唯一匹配的下拉选项。")
         field.select_option(label=choices[0])
+    elif select and "ant-select-selection-search-input" in (field.get_attribute("class") or ""):
+        choose_ant(field, value)
     elif select:
         field.click()
         options = field.page.locator(
@@ -68,7 +77,11 @@ def put(field, value, select=False):
         unique(options.filter(has_text=re.compile(
             r"^\s*(?:第)?" + re.escape(value) + r"(?:教室|节)?\s*$")), "下拉选项").click()
     else:
-        field.fill(value)
+        if field.get_attribute("placeholder") == "请输入，勿粘贴文本！":
+            field.clear()
+            field.press_sequentially(value, delay=35)
+        else:
+            field.fill(value)
         field.press("Tab")
         if field.input_value().strip() != value:
             raise Pause("页面未保留已填内容，请手动核对。")
@@ -80,6 +93,132 @@ def fill(page, label, *values, select=False, code=""):
         raise Pause("请在学校窗口设置「" + label + "」。")
     for field, value in zip(fields, values):
         put(field, value, select)
+
+
+def choose_ant(field, value):
+    page = field.page
+    match = re.compile(r"^\s*" + re.escape(value) + r"(?:教室)?\s*$")
+    selector = field.locator("xpath=ancestor::div[contains(@class,'ant-select-selector')][1]")
+    if selector.locator(".ant-select-selection-item").filter(has_text=match).count():
+        return
+    selector.click()
+    panel = page.locator(".ant-select-dropdown:visible").last
+    panel.wait_for()
+    panel.hover()
+    for delta in [-1800] + [185]*14:
+        options = panel.locator(".ant-select-item-option:visible").filter(has_text=match)
+        if options.count():
+            unique(options, value).click()
+            selector.locator(".ant-select-selection-item").filter(has_text=match).first.wait_for()
+            return
+        page.mouse.wheel(0, delta)
+        page.wait_for_timeout(160)
+    raise Pause(f"下拉框内未找到「{value}」，请手动选择。")
+
+
+def set_time(page, day):
+    start = page.get_by_placeholder("开始日期", exact=True)
+    end = page.get_by_placeholder("结束日期", exact=True)
+    if [start.input_value(), end.input_value()] != [day, day]:
+        start.click()
+        for _ in range(2):
+            calendar = page.locator(".ant-picker-dropdown:visible").last
+            cell = calendar.locator(f'td.ant-picker-cell-in-view[title="{day}"]:visible')
+            if not cell.count() or "disabled" in (cell.first.get_attribute("class") or ""):
+                raise Pause("校历中未找到可选的目标日，请手动指定周六起止日期。")
+            cell.first.click()
+        start.press("Tab")
+    for btn in page.locator(".jc-box button:visible").all():
+        active = "ant-btn-primary" in btn.get_attribute("class").split()
+        if active != (btn.inner_text().strip() in {"11", "12", "13"}):
+            btn.click()
+
+
+def verify_time(page, day):
+    fields = [page.get_by_placeholder(x, exact=True).input_value() for x in ("开始日期", "结束日期")]
+    selected = {x.strip() for x in page.locator(".jc-box button.ant-btn-primary:visible").all_inner_texts()}
+    if fields != [day, day] or selected != {"11", "12", "13"}:
+        raise Pause("学校窗口日期或节次不符，请重新查询。")
+
+
+def card_rows(page):
+    rows = {}
+    for card in page.locator(".cards .card:visible").all():
+        title = card.locator("p.title").inner_text()
+        info = re.sub(r"\s", "", card.inner_text())
+        name = re.search(r"紫金港北[3三]-[A-Za-z0-9-]+", title)
+        seats = re.search(r"(?<!考试)座位数\s*[:：]\s*(\d+)", title)
+        if not name or not seats:
+            continue
+        if "北三教学楼" not in info or "讲授型教室" not in info or not 30 <= int(seats[1]) <= 100:
+            continue
+        if name[0] in rows:
+            raise Pause("同页存在重名教室，请在学校窗口核实。")
+        rows[name[0]] = (int(seats[1]), card)
+    return rows
+
+
+def goto_page(page, number):
+    pager = page.locator(".card-box .ant-pagination:visible")
+    if not pager.count() and number == 1:
+        return
+    if pager.locator(".ant-pagination-item-active").inner_text().strip() == str(number):
+        return
+    cards = page.locator(".cards .card p.title:visible")
+    previous = cards.all_inner_texts()
+    link = pager.locator(f'li[title="{number}"]')
+    if not link.count() and number > 1:
+        link = pager.locator(".ant-pagination-next")
+    unique(link, f"第 {number} 页").click()
+    for _ in range(40):
+        page.wait_for_timeout(150)
+        if (pager.locator(".ant-pagination-item-active").inner_text().strip() == str(number)
+                and cards.count() and cards.all_inner_texts() != previous
+                and not page.locator(".ant-spin-spinning:visible").count()):
+            return
+    raise Pause("分页刷新未完成，请手动查房后读取当前页。")
+
+
+def collect_cards(page, manual):
+    if not manual:
+        goto_page(page, 1)
+    links = page.locator(".card-box .ant-pagination-item-active:visible")
+    number = int(links.inner_text()) if links.count() else 1
+    rooms, pages = {}, {}
+    while True:
+        for name, (size, _) in card_rows(page).items():
+            if name in rooms:
+                raise Pause("分页结果已变化，请重新查询。")
+            rooms[name], pages[name] = size, number
+        if manual or not page.locator(".card-box .ant-pagination-next:not(.ant-pagination-disabled):visible").count():
+            break
+        number += 1
+        if number > 20:
+            raise Pause("结果超过 20 页，请核对筛选条件。")
+        goto_page(page, number)
+    if not rooms:
+        raise Pause("未识别教室卡片，请确认教学楼、类型、座位数与日期。")
+    return rooms, pages
+
+
+def check_review(rows, day, room, title):
+    matches = [r for r in rows if r.get("开始日期") == day == r.get("结束日期")
+               and r.get("借用事项全称") == title and r.get("教室名称") == room
+               and re.search(r"第\s*11\s*[-~至]\s*13\s*节", r.get("借用时间", ""))]
+    if len(matches) != 1:
+        return "未找到唯一记录"
+    row = matches[0]
+    if row.get("撤销状态") == "已撤销":
+        return "已撤销"
+    if row.get("撤销状态") != "未撤销":
+        return "状态待核对"
+    if row.get("终审状态") == "审核通过":
+        return "审核通过"
+    if any(row.get(k) in ("审核不通过", "审核未通过", "已驳回") for k in ("初审状态", "终审状态")):
+        return "审核未通过"
+    if row.get("终审状态") in ("待审核", "审核中"):
+        return "审核中"
+    return "状态待核对"
 
 
 def read_rows(page):
@@ -117,26 +256,12 @@ def read_rows(page):
     return result
 
 
-def history_status(rows, day, room, title):
-    matches = [r for r in rows if day in r and title in r and
-               re.search(re.escape(room) + r"(?!\d)", r)]
-    if len(matches) != 1:
-        return "未找到唯一记录"
-    cells = [s.strip() for s in matches[0].split("\t")]
-    if "审核不通过" in cells or "已驳回" in cells or "审核未通过" in cells:
-        return "审核未通过"
-    if any("审核中" in s or "待审核" in s for s in cells):
-        return "审核中"
-    if "审核通过" in cells:
-        return "审核通过"
-    return "状态待核对"
-
-
 class Portal:
     def __init__(self, directory, headless=False):
         self.directory, self.headless = directory, headless
         self.pw = self.ctx = self.page = None
         self.stage = "启动浏览器"
+        self.loan_url = LOAN
 
     def close(self):
         if self.ctx:
@@ -176,14 +301,20 @@ class Portal:
     def search(self, day, manual=False):
         self.stage = "查询教室"
         page = self.current(JX)
+        self.room_pages = {}
+        self.day = day
         if not manual:
             page.get_by_text(exact("查询")).first.wait_for(timeout=8000)
             fill(page, "教学楼", "北三教学楼", select=True)
             fill(page, "教室类型", "讲授型", select=True)
             fill(page, "座位数", 30, 100)
-            fill(page, "起止时间|日期范围|借用日期", day, day)
-            fill(page, "节次", 11, 13, select=True)
-            with page.expect_response(lambda r: trusted(r, JX) and r.request.resource_type in
+            if page.locator(".jc-box button:visible").count():
+                set_time(page, day)
+                verify_time(page, day)
+            else:
+                fill(page, "起止时间|日期范围|借用日期", day, day)
+                fill(page, "节次", 11, 13, select=True)
+            with page.expect_response(lambda r: (trusted(r, JX) or trusted(r, VPN)) and r.request.resource_type in
                                       ("fetch", "xhr") and r.status == 200, timeout=10000) as response:
                 button(page, "查询").click()
             response.value.finished()
@@ -191,6 +322,18 @@ class Portal:
             page.locator(".el-loading-mask:visible").first.wait_for(state="hidden")
         self.stage = "读取可借教室"
         self.page = page
+        if urlsplit(page.url).netloc == VPN[8:]:
+            self.loan_url = VPN + urlsplit(page.url).path
+        else:
+            self.loan_url = LOAN
+        if page.locator(".jc-box button:visible").count():
+            verify_time(page, day)
+            page.locator(".ant-spin-spinning:visible").first.wait_for(state="hidden")
+            if page.locator(".cards .card:visible").count():
+                rooms, self.room_pages = collect_cards(page, manual)
+                return rooms
+            if page.get_by_text(re.compile(r"^共\s*0\s*条$")).count():
+                return {}
         rows = read_rows(page)
         if not rows and not page.get_by_text(re.compile("暂无数据|没有符合|无可用教室")).count():
             raise Pause("未识别可借表格，请检查筛选条件、表头与借用按钮。")
@@ -200,10 +343,25 @@ class Portal:
         self.stage = "填写借用信息"
         if not self.page or not trusted(self.page, JX):
             raise Pause("教室借用页已关闭或登录失效。")
-        rows = read_rows(self.page)
+        if self.room_pages:
+            verify_time(self.page, self.day)
+            goto_page(self.page, self.room_pages[rid])
+            rows = card_rows(self.page)
+        else:
+            rows = read_rows(self.page)
         if rid not in rows or rows[rid][0] != seats:
             raise Pause("可借教室已变化，请重新查询。")
-        button(rows[rid][1], "借用").click()
+        if self.room_pages:
+            page = self.page
+            active = page.locator(".cards .card-active:visible")
+            if page.locator(".card-box input[type=checkbox]:checked").count() or active.count():
+                raise Pause("学校页面已有勾选，请先取消所有选择后再试。")
+            rows[rid][1].locator("p.title").click()
+            if active.count() != 1 or rid not in active.locator("p.title").inner_text():
+                raise Pause("未能核对选中的教室，请在学校窗口检查。")
+            page.get_by_role("button", name=exact("借用")).click()
+        else:
+            button(rows[rid][1], "借用").click()
         self.page.get_by_text(exact("下一步")).first.wait_for()
         fill(self.page, "联系电话", data["phone"])
         fill(self.page, "借用原因", "活动", select=True)
@@ -245,6 +403,13 @@ class Portal:
                 choices = page.locator('.ui-menu-item:visible,[role=option]:visible,.select2-results__option:visible')
                 match = choices.filter(has_text=data[key]).filter(has_text=data[key+"Dept"])
                 unique(match, label + "及所在单位").click()
+            units = controls(page, label+"所在单位", code+"SZXY")
+            if len(units) == 1:
+                unit = units[0]
+                if unit.evaluate("e=>e.tagName") == "SELECT":
+                    put(unit, data[key+"Dept"])
+                elif unit.input_value().strip() != data[key+"Dept"]:
+                    put(unit, data[key+"Dept"])
             fill(page, label+"手机号码", data[key+"Phone"], code=code+"SJHM")
         self.stage = "填写参与信息"
         for code, answer in (("SFQTXY", "是"), ("SFXWRY", "否"), ("SFGAT", "否"), ("SFYWJ", "否")):
@@ -271,12 +436,20 @@ class Portal:
 
     def history(self, day, room, title):
         self.stage = "查询本人借用记录"
-        self.open()
+        self.open(self.loan_url)
         page = self.page
-        page.get_by_text(exact("本人借用记录")).first.wait_for(timeout=12000)
-        button(page, "本人借用记录").click()
+        page.get_by_text(exact("借用记录")).first.wait_for(timeout=12000)
+        button(page, "借用记录").click()
         page.locator("tbody tr:visible").first.wait_for(timeout=8000)
-        def rows():
-            for row in page.locator("tbody tr:visible").all():
-                yield "\t".join(row.locator("td").all_inner_texts())
-        return history_status(rows(), day, room, title)
+        page.locator(".ant-spin-spinning:visible").first.wait_for(state="hidden")
+        header = page.locator("thead:visible").filter(has_text="终审状态")
+        if header.count() != 1:
+            raise Pause("未识别终审状态列，请手动查看借用记录。")
+        names = [x.strip() for x in header.locator("th").all_inner_texts()]
+        # Ant Design may split header and body into separate tables.
+        rows = []
+        for row in page.locator("tbody tr:visible").all():
+            values = [x.strip() for x in row.locator("td").all_inner_texts()]
+            if len(values) == len(names):
+                rows.append(dict(zip(names, values)))
+        return check_review(rows, day, room, title)

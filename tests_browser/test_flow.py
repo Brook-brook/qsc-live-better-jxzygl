@@ -34,7 +34,11 @@ LOAN_HTML = "".join([
     group("联系电话", "<input>"), group("借用原因", select("活动")),
     group("详细理由", "<textarea></textarea>"), group("借用事项全称", "<input>"),
     f"""<button onclick="location.href='{ONE}/infoplus/form/123/render'">下一步</button>
-    <button onclick="document.querySelector('tbody').innerHTML='<tr><td>北三301</td><td>{DAY}</td><td>例会</td><td>审核中</td></tr>'">本人借用记录</button>""",
+    <button onclick="document.querySelector('#review').hidden=false">借用记录</button>
+    <table hidden id="review"><thead><tr><th>教室名称</th><th>开始日期</th><th>结束日期</th>
+    <th>借用事项全称</th><th>借用时间</th><th>终审状态</th><th>撤销状态</th></tr></thead>
+    <tbody><tr><td>北三301</td><td>{DAY}</td><td>{DAY}</td><td>例会</td><td>第11-13节</td>
+    <td>待审核</td><td>未撤销</td></tr></tbody></table>""",
 ])
 ACTIVITY_HTML = "".join(
     f'<input id="field{code}" value="示例人员"><input id="field{code}SJHM">' for _, code, _ in ROLES
@@ -67,6 +71,26 @@ class BrowserTest(unittest.TestCase):
                 self.assertEqual(portal.page.locator("#fieldQTXYRS").input_value(), "15")
                 portal.submit(DAY, "北三301")
                 self.assertEqual(portal.history(DAY, "北三301", "例会"), "审核中")
+            finally:
+                portal.close()
+
+    def test_cards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            portal = Portal(Path(tmp), headless=True)
+            try:
+                portal.open("about:blank")
+                def offline(route):
+                    if route.request.url == LOAN:
+                        route.fulfill(path=Path(__file__).with_name("cards.html"), content_type="text/html; charset=utf-8")
+                    elif route.request.url == JX+"/search":
+                        route.fulfill(body="ok")
+                    else:
+                        route.abort()
+                portal.ctx.route("**/*", offline)
+                portal.open()
+                self.assertEqual(portal.search(DAY), {"紫金港北3-101":80, "紫金港北3-102":80})
+                portal.prepare("紫金港北3-101", 80, PROFILE)
+                self.assertEqual(portal.page.locator("textarea").input_value(), PROFILE["details"])
             finally:
                 portal.close()
 

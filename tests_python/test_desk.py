@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from qsc_live_better.desk import DEFAULT, Desk, saturday, validate
-from qsc_live_better.portal import Pause, history_status
+from qsc_live_better.portal import Pause, check_review, trusted, JX, ONE
 from qsc_live_better.schedule import BUSINESS_TIMEZONE
 
 DAY = "2026-12-26"
@@ -102,11 +102,20 @@ class DeskTest(unittest.TestCase):
         self.assertNotIn(PROFILE["phone"], str(self.desk.state()["events"]))
 
     def test_ambiguous_status(self):
-        row = "北三302\t例会\t2026-12-26\t"
+        row = {"教室名称":"北三302", "借用事项全称":"例会", "开始日期":DAY, "结束日期":DAY,
+               "借用时间":"第11-13节", "初审状态":"审核通过", "终审状态":"待审核", "撤销状态":"未撤销"}
         def check(*rows):
-            return history_status(rows, DAY, "北三302", "例会")
-        self.assertEqual(check(row+"指导老师审核中"), "审核中")
-        self.assertEqual(check(row+"审核通过"), "审核通过")
-        self.assertNotEqual(check(row+"指导老师审核通过"), "审核通过")
-        self.assertNotEqual(check(row+"审核通过", row+"审核中"), "审核通过")
-        self.assertNotEqual(check(row+"待审核\t审核通过"), "审核通过")
+            return check_review(rows, DAY, "北三302", "例会")
+        self.assertEqual(check(row), "审核中")
+        final = dict(row, 终审状态="审核通过")
+        self.assertEqual(check(final), "审核通过")
+        self.assertEqual(check(dict(final, 撤销状态="已撤销")), "已撤销")
+        self.assertNotEqual(check(final, row), "审核通过")
+        self.assertNotEqual(check(dict(final, 借用时间="第6-10节")), "审核通过")
+
+    def test_proxy_host_scope(self):
+        proxy = "https://webvpn.zju.edu.cn/https/example"
+        self.assertTrue(trusted(Mock(url=proxy+"/zypt/teacher/roomLoan"), JX))
+        self.assertFalse(trusted(Mock(url=proxy+"/zypt/teacher/roomLoan"), ONE))
+        self.assertFalse(trusted(Mock(url=proxy+"/login"), JX))
+        self.assertFalse(trusted(Mock(url=JX+".example.org"), JX))

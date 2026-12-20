@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<div class="ant-form-item"><label title="教学楼">教学楼 :</label><div class="ant-select-selector" onclick="showOptions(this,'北三教学楼')"><input readonly class="ant-select-selection-search-input"><span class="ant-select-selection-item">其他</span></div></div>
+<div class="ant-form-item"><label title="教室类型">教室类型 :</label><div class="ant-select-selector" onclick="showOptions(this,'讲授型教室')"><input readonly class="ant-select-selection-search-input"><span class="ant-select-selection-item"></span></div></div>
+<div class="ant-select-dropdown" hidden><div class="ant-select-item-option"></div></div>
+<div class="ant-form-item"><label>座位数 :</label><input><input></div>
+<input readonly placeholder="开始日期" onclick="calendar.hidden=false"><input readonly placeholder="结束日期">
+<table class="ant-picker-dropdown" id="calendar" hidden><tr><td class="ant-picker-cell-in-view" title="2026-12-26" onclick="datePick()">26</td></tr></table>
+<div class="jc-box"><button class="ant-btn-primary">10</button><button class="ant-btn">11</button><button class="ant-btn">12</button><button class="ant-btn">13</button></div>
+<button onclick="fetch('/search').then(()=>render(1))">查 询</button>
+<button onclick="form.hidden=false">借 用</button>
+<div class="card-box">
+<div class="cards"></div>
+<ul class="ant-pagination">
+<li title="1" class="ant-pagination-item-active" onclick="render(1)">1</li>
+<li title="2" onclick="render(2)">2</li>
+<li class="ant-pagination-next">下一页</li>
+</ul></div>
+<section id="form" hidden>
+<div class="ant-form-item"><label>联系电话</label><input></div>
+<div class="ant-form-item"><label>借用原因</label><select><option>活动</option></select></div>
+<div class="ant-form-item"><label>详细理由</label><textarea placeholder="请输入，勿粘贴文本！"></textarea></div>
+<div class="ant-form-item"><label>借用事项全称</label><input></div>
+<button>下一步</button></section>
+<script>
+function showOptions(container,name){
+ const menu=document.querySelector('.ant-select-dropdown'),option=menu.firstElementChild;
+ menu.hidden=false;option.innerText=name;
+ option.onclick=()=>{container.querySelector('span').innerText=name;menu.hidden=true};
+}
+for (const b of document.querySelectorAll('.jc-box button')) b.onclick=()=>b.classList.toggle('ant-btn-primary');
+let clicks=0;
+function datePick(){
+ document.querySelectorAll('input[placeholder$="日期"]')[clicks++].value="2026-12-26";
+ if(clicks===2)calendar.hidden=true;
+}
+function render(n){
+ document.querySelector('.cards').innerHTML='<div class="card" onclick="this.classList.toggle(\'card-active\')"><p class="title">紫金港北3-10'+n+' 座位数：80</p><p>教学楼：北三教学楼 考试座位数：42</p><p>教室类型： 讲授型教室</p></div>';
+ document.querySelector('.ant-pagination-item-active').classList.remove('ant-pagination-item-active');
+ document.querySelector('li[title="'+n+'"]').classList.add('ant-pagination-item-active');
+ document.querySelector('.ant-pagination-next').classList.toggle('ant-pagination-disabled',n===2);
+}
+</script></html>

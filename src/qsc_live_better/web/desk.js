@@ -84,7 +84,7 @@ function draw() {
   $("manual").hidden = demo;
   $("query").textContent = demo ? "查询模拟教室" : "查询学校教室";
   $("help").textContent = demo ? "使用模拟数据，不连接学校，也不会提交申请。" :
-    "先点学校登录。若自动查询失败，在学校窗口手动设置日期和全部条件，点击查询后读取当前页。";
+    "先点学校登录，校外可选 WebVPN。若自动查询失败，在学校窗口手动设置日期和全部条件，点击查询后读取当前页。";
   $("prepare").textContent = demo ? "生成演练草稿" : "填写学校借用表单";
   $("prepare").disabled = !selected || Boolean(offer);
   $("shuffle").disabled = !search || search.rooms.length < 2 || Boolean(offer);
@@ -167,6 +167,7 @@ $("home").onclick=()=>tab("home");
 $("people").onclick=()=>tab("people");
 $("logs").onclick=()=>{tab("logs");refresh();};
 $("refresh").onclick=()=>refresh();
+$("vpn").onclick=()=>task(()=>api("vpn"));
 $("login").onclick=()=>task(()=>api("login"));
 $("day").onchange=()=>{reset(); if(mode==="demo")task(()=>query(mode));};
 $("query").onclick=()=>task(()=>query(mode));
@@ -191,7 +192,7 @@ $("clear").onclick=()=>{if(confirm("清除本机人员资料和学校登录会�
 });};
 task(async()=>{
   state=await api("state");
-  $("day").min=state.today; $("day").value=state.day; $("day").step="7"; $("day").min=state.day;
+  $("day").value=state.day; $("day").step="7"; $("day").min=state.day;
   $("plan").value=state.plan; drawProfile();
   await query("demo");
 });
