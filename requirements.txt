@@ -1,1 +1,5 @@
 playwright>=1.49,<2
+tzdata; sys_platform == "win32"
+pywin32>=306; sys_platform == "win32"
+pystray>=0.19.5,<1; sys_platform == "win32"
+Pillow>=10; sys_platform == "win32"

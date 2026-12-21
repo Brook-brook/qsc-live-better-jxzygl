@@ -3,6 +3,7 @@ import argparse
 import getpass
 import json
 import os
+import socket
 import subprocess
 import time
 import webbrowser
@@ -15,6 +16,15 @@ from .portal import SERVICE
 WEB = ROOT / "src/qsc_live_better/web"
 ASSETS = {"/": ("index.html", "text/html"), "/desk.css": ("desk.css", "text/css"),
           "/desk.js": ("desk.js", "text/javascript")}
+
+
+class DeskServer(HTTPServer):
+    def server_bind(self):
+        if os.name == "nt":
+            # A second instance must not share the first instance's listening port.
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -95,28 +105,31 @@ def go_login(desk):
         print("Go 登录未完成。请使用控制台中的学校网页登录。")
 
 
-def main():
+def main(argv=None, *, tray=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--go-login", action="store_true")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--no-open", action="store_true")
     parser.add_argument("--port", type=int, default=8765)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     os.umask(0o077)
-    with HTTPServer(("127.0.0.1", args.port), Handler) as server:
+    with DeskServer(("127.0.0.1", args.port), Handler) as server:
         server.address = f"127.0.0.1:{server.server_port}"
         desk = server.desk = Desk(data_directory(ROOT, Path.home()), args.headless)
         server.timeout = 1
         url = "http://" + server.address
         print("求是潮 · 教室预约  " + url + "  /  Ctrl+C 退出", flush=True)
         try:
+            if tray:
+                tray.start(url)
+                desk.notify_user = tray.notify
             if args.go_login:
                 go_login(desk)
             if not args.no_open and not args.headless:
                 webbrowser.open(url)
             due = 0
-            while True:
-                # Wall time advances across Mac sleep. Check immediately on startup/wake.
+            while not tray or not tray.stopping.is_set():
+                # Wall time advances across sleep. Check immediately on startup/wake.
                 if time.time() >= due:
                     desk.portal.checkpoint()
                     desk.tick(now())
@@ -125,6 +138,8 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
+            if tray:
+                tray.stop()
             desk.portal.close()
             desk.db.close()
 

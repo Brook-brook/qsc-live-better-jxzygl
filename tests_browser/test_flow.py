@@ -12,6 +12,7 @@ from playwright.sync_api import sync_playwright
 from qsc_live_better.desk import DEFAULT, Desk
 from qsc_live_better.portal import JX, ONE, LOAN, Portal, ROLES
 from qsc_live_better.server import Handler
+from qsc_live_better.session import snapshot, read_snapshot
 
 DAY = "2026-12-26"
 PROFILE = {k: v or ("13900000000" if "phone" in k.lower() else "示例人员") for k, v in DEFAULT.items()}
@@ -59,9 +60,12 @@ class BrowserTest(unittest.TestCase):
                 portal.ctx.add_cookies([dict(name="example", value="test", url=host+"/", httpOnly=True)
                                         for host in (JX, VPN, ONE, "https://unrelated.example")])
                 portal.close()
-                saved = Path(tmp) / "profile/desk-session.json"
-                self.assertNotIn("unrelated", saved.read_text())
-                self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+                saved = snapshot(Path(tmp) / "profile")
+                self.assertNotIn(b"unrelated", read_snapshot(saved))
+                if os.name == "nt":
+                    self.assertNotIn(b"webvpn.zju.edu.cn", saved.read_bytes())
+                else:
+                    self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
                 portal.open("about:blank")
                 self.assertEqual(len(portal.ctx.cookies([JX+"/", VPN+"/", ONE+"/"])), 3)
                 portal.ctx.clear_cookies()
