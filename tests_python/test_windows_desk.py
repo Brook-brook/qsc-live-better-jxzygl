@@ -59,8 +59,9 @@ class TestDesktop(unittest.TestCase):
                 windows.set_startup(shortcut, True)
                 link = windows.shell_link()
                 link.QueryInterface(pythoncom.IID_IPersistFile).Load(str(shortcut))
-                self.assertEqual(Path(link.GetWorkingDirectory()), root)
-                self.assertEqual(Path(link.GetPath(0)[0]), root / ".venv/Scripts/pythonw.exe")
+                # Explorer can expand 8.3 aliases such as RUNNER~1 to the long path.
+                self.assertTrue(Path(link.GetWorkingDirectory()).samefile(root))
+                self.assertTrue(Path(link.GetPath(0)[0]).samefile(root / ".venv/Scripts/pythonw.exe"))
                 self.assertIn(str(root / "windows_desk.py"), link.GetArguments())
                 self.assertIn("--login", link.GetArguments())
                 windows.set_startup(shortcut, False)
