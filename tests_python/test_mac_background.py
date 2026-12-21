@@ -18,6 +18,7 @@ class MacBackgroundTests(unittest.TestCase):
             self.assertEqual(agent["WorkingDirectory"], str(root))
             self.assertEqual(agent["EnvironmentVariables"]["PYTHONPATH"], str(root / "src"))
 
+    @patch.object(mac.os, "getuid", new=lambda: 501, create=True)
     @patch.object(mac.sys, "platform", "darwin")
     @patch.object(mac.socket, "socket")
     @patch.object(mac.subprocess, "run")

@@ -1,0 +1,34 @@
+name: Windows desk checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+      PY_PYTHON3: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check Windows installer, time zone and Chromium
+        shell: cmd
+        run: call start.cmd --check
+      - name: Run desk and Windows integration tests
+        shell: cmd
+        run: |
+          set "PYTHONPATH=src"
+          .venv\Scripts\python.exe -m unittest discover -s tests_python
+      - name: Run offline browser tests
+        shell: cmd
+        run: |
+          set "PYTHONPATH=src"
+          .venv\Scripts\python.exe -m unittest discover -s tests_browser

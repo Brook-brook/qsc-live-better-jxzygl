@@ -4,15 +4,16 @@
 
 默认**浙大紫金港校区周六第 11–13 节的讲授型教室**。默认北三教学楼、30–100 座，教学楼和座位范围可改。
 
-## 在 Mac 上启动
+## 快速启动
 
-安装 Python 3.11 或更高版本，[下载项目](https://github.com/Brook-brook/qsc-live-better-jxzygl/archive/refs/heads/main.zip)并解压。在包含 `start.command` 的文件夹里打开终端，运行以下命令。
+安装 [Python 3.11 或更高版本](https://www.python.org/downloads/)，[下载项目](https://github.com/Brook-brook/qsc-live-better-jxzygl/archive/refs/heads/main.zip)并完整解压。
 
-```sh
-bash start.command
-```
+| 系统 | 启动 | 退出 |
+| --- | --- | --- |
+| Windows 11 | 双击 `start.cmd` | 右键任务栏绿色图标，选「退出工作台」 |
+| macOS | 在项目目录打开终端，运行 `bash start.command` | 在终端按 `Ctrl+C` |
 
-首次运行会自动安装依赖并打开[本机工作台](http://127.0.0.1:8765/)。使用期间保持终端开启，按 `Ctrl+C` 退出。
+首次运行会联网安装依赖并打开[本机工作台](http://127.0.0.1:8765/)。Windows 下关闭网页后仍在托盘运行，Mac 前台模式需保留终端。
 
 **想先试试？** 默认进入「本地演练」。选日期和教室，点「生成演练草稿」。全程不连接学校，也不会提交申请。
 
@@ -31,7 +32,7 @@ bash start.command
 
 周一 08:00 预约当周六教室，15:00 查终审（北京时间）。错过早上任务，周一当天唤醒或启动工作台后补跑一次，补跑提交后 3 小时查终审。**只有「终审状态」为「审核通过」才算预约成功。**
 
-Mac 可选[登录自启](docs/usage.md#如何让-mac-登录时自动启动)，无需一直开着终端。学校登录过期仍需重新认证。
+可选[Windows 登录自启](docs/usage.md#windows-如何后台运行)或 [Mac 登录自启](docs/usage.md#如何让-mac-登录时自动启动)。请只在一台电脑启用真实预约，学校登录过期仍需重新认证。
 
 ## 升级与登录
 

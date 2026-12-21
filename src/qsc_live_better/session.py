@@ -18,16 +18,36 @@ def key(cookie):
     return cookie["domain"], cookie["path"], cookie["name"]
 
 
+def snapshot(profile):
+    return profile / ("desk-session.dpapi" if os.name == "nt" else "desk-session.json")
+
+
+def read_snapshot(target):
+    data = target.read_bytes()
+    if os.name == "nt":
+        import win32crypt
+        _, data = win32crypt.CryptUnprotectData(data, None, None, None, 1)
+    return data
+
+
 def remember(ctx, profile):
-    target = profile / "desk-session.json"
+    target = snapshot(profile)
     cookies = [c for c in ctx.cookies() if eligible(c)]
     if not cookies:
         target.unlink(missing_ok=True)
         return
-    data = json.dumps(cookies)
-    if target.exists() and target.read_text() == data:
-        return
-    with NamedTemporaryFile("w", dir=profile, delete=False) as f:
+    data = json.dumps(cookies).encode("utf-8")
+    if target.exists():
+        try:
+            if read_snapshot(target) == data:
+                return
+        except Exception:
+            # A corrupt or foreign snapshot must not prevent a fresh login.
+            pass
+    if os.name == "nt":
+        import win32crypt
+        data = win32crypt.CryptProtectData(data, "QSC desk", None, None, None, 1)
+    with NamedTemporaryFile("wb", dir=profile, delete=False) as f:
         try:
             f.write(data)
             f.close()
@@ -38,11 +58,11 @@ def remember(ctx, profile):
 
 
 def restore(ctx, profile):
-    target = profile / "desk-session.json"
+    target = snapshot(profile)
     if not target.exists():
         return
     existing = {key(c) for c in ctx.cookies()}
-    cookies = json.loads(target.read_text())
+    cookies = json.loads(read_snapshot(target))
     missing = [c for c in cookies if eligible(c) and key(c) not in existing]
     if missing:
         ctx.add_cookies(missing)

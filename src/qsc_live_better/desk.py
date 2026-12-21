@@ -77,6 +77,7 @@ class Desk:
         CREATE TABLE IF NOT EXISTS followups(day TEXT PRIMARY KEY, due REAL NOT NULL, checked INTEGER DEFAULT 0);
         """)
         self.portal = Portal(directory, headless)
+        self.notify_user = None
         self.defaults = load_booking_rules(ROOT / "config/default.json")
         self.rules = with_filters(self.defaults, self.get("filters", filters(self.defaults)))
         self.portal.rules = self.rules
@@ -308,7 +309,7 @@ class Desk:
     def notify(self, message):
         import sys
         import subprocess
-        if sys.platform == "darwin" and not self.portal.headless:
+        if (self.notify_user or sys.platform == "darwin") and not self.portal.headless:
             # Only fixed text reaches the lock screen and AppleScript.
             notice = "定时任务有新结果，请查看运行记录"
             if message.endswith("终审状态为审核通过，预约成功"):
@@ -318,6 +319,9 @@ class Desk:
             elif message.endswith("终审未通过"):
                 notice = "终审未通过，请查看学校记录"
             try:
+                if self.notify_user:
+                    self.notify_user(notice)
+                    return
                 subprocess.run(["/usr/bin/osascript", "-e",
                     f'display notification "{notice}" with title "求是潮 · 教室预约"'],
                     capture_output=True, timeout=4)
