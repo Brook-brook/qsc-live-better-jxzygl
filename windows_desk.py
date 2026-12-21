@@ -21,18 +21,25 @@ def startup_path():
     return Path(shell.SHGetFolderPath(0, shellcon.CSIDL_STARTUP, None, 0)) / SHORTCUT
 
 
+def shell_link():
+    import pythoncom
+    from win32com.shell import shell
+    return pythoncom.CoCreateInstance(shell.CLSID_ShellLink, None,
+                                      pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink)
+
+
 def set_startup(path, enabled):
-    from win32com.client import Dispatch
+    import pythoncom
     if not enabled:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    shortcut = Dispatch("WScript.Shell").CreateShortcut(str(path))
-    shortcut.TargetPath = str(ROOT / ".venv" / "Scripts" / "pythonw.exe")
-    shortcut.Arguments = subprocess.list2cmdline(["-X", "utf8", str(ROOT / "windows_desk.py"), "--login"])
-    shortcut.WorkingDirectory = str(ROOT)
-    shortcut.Description = TITLE
-    shortcut.Save()
+    shortcut = shell_link()
+    shortcut.SetPath(str(ROOT / ".venv" / "Scripts" / "pythonw.exe"))
+    shortcut.SetArguments(subprocess.list2cmdline(["-X", "utf8", str(ROOT / "windows_desk.py"), "--login"]))
+    shortcut.SetWorkingDirectory(str(ROOT))
+    shortcut.SetDescription(TITLE)
+    shortcut.QueryInterface(pythoncom.IID_IPersistFile).Save(str(path), 1)
 
 
 def make_icon():
@@ -66,13 +73,16 @@ class WindowsTray:
         finally:
             pythoncom.CoUninitialize()
 
-    def start(self, url):
+    def build_icon(self, url):
         import pystray
-        self.icon = pystray.Icon("QSCDesk", make_icon(), TITLE, menu=pystray.Menu(
+        return pystray.Icon("QSCDesk", make_icon(), TITLE, menu=pystray.Menu(
             pystray.MenuItem("打开工作台", lambda: webbrowser.open(url), default=True),
-            pystray.MenuItem("登录时自动启动", self.toggle, checked=lambda item: self.path.exists()),
+            pystray.MenuItem("登录时自动启动", lambda: self.toggle(), checked=lambda item: self.path.exists()),
             pystray.MenuItem("退出工作台", lambda: self.stopping.set()),
         ))
+
+    def start(self, url):
+        self.icon = self.build_icon(url)
         # The browser, scheduler and SQLite stay on the main thread.
         ready = threading.Event()
 

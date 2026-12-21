@@ -12,17 +12,17 @@ from qsc_live_better.server import main
 
 class TestDesktop(unittest.TestCase):
     def test_approval_notification_only_for_final_review(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            desk = Desk(Path(tmp))
-            self.addCleanup(desk.db.close)
-            notices = []
-            desk.notify_user = notices.append
-            desk.notify("收到提交回执，请稍后查询终审状态")
-            desk.notify("终审待定，请稍后查询")
-            desk.notify("终审未通过")
-            self.assertNotIn("预约成功", "".join(notices))
-            desk.notify("终审状态为审核通过，预约成功")
-            self.assertIn("预约成功", notices[-1])
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        desk = Desk(Path(tmp))
+        self.addCleanup(desk.db.close)
+        notices = []
+        desk.notify_user = notices.append
+        desk.notify("收到提交回执，请稍后查询终审状态")
+        desk.notify("终审待定，请稍后查询")
+        desk.notify("终审未通过")
+        self.assertNotIn("预约成功", "".join(notices))
+        desk.notify("终审状态为审核通过，预约成功")
+        self.assertIn("预约成功", notices[-1])
 
     def test_tray_exit_without_opening_browser(self):
         calls = []
@@ -49,17 +49,34 @@ class TestDesktop(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows shortcut integration")
     def test_shortcut_in_temp_directory_only(self):
-        from win32com.client import Dispatch
+        import pythoncom
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "教室 预约"
             shortcut = Path(tmp) / windows.SHORTCUT
-            root.mkdir()
+            (root / ".venv/Scripts").mkdir(parents=True)
+            (root / ".venv/Scripts/pythonw.exe").touch()
             with patch.object(windows, "ROOT", root):
                 windows.set_startup(shortcut, True)
-                link = Dispatch("WScript.Shell").CreateShortcut(str(shortcut))
-                self.assertEqual(Path(link.WorkingDirectory), root)
-                self.assertEqual(Path(link.TargetPath), root / ".venv/Scripts/pythonw.exe")
-                self.assertIn(str(root / "windows_desk.py"), link.Arguments)
-                self.assertIn("--login", link.Arguments)
+                link = windows.shell_link()
+                link.QueryInterface(pythoncom.IID_IPersistFile).Load(str(shortcut))
+                self.assertEqual(Path(link.GetWorkingDirectory()), root)
+                self.assertEqual(Path(link.GetPath(0)[0]), root / ".venv/Scripts/pythonw.exe")
+                self.assertIn(str(root / "windows_desk.py"), link.GetArguments())
+                self.assertIn("--login", link.GetArguments())
                 windows.set_startup(shortcut, False)
                 self.assertFalse(shortcut.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows tray integration")
+    def test_tray_commands(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(windows, "startup_path", return_value=Path(tmp)/windows.SHORTCUT):
+            tray = windows.WindowsTray()
+            icon = tray.build_icon("http://127.0.0.1:8765")
+            open_desk, startup, quit_desk = icon.menu.items
+            with patch("webbrowser.open") as opened:
+                open_desk(icon)
+                opened.assert_called_once_with("http://127.0.0.1:8765")
+            with patch.object(windows, "dialog", return_value=7):
+                startup(icon)
+                self.assertFalse(tray.path.exists())
+            quit_desk(icon)
+            self.assertTrue(tray.stopping.is_set())
