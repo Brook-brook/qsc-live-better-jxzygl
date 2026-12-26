@@ -6,6 +6,24 @@ on:
 permissions:
   contents: read
 jobs:
+  mac-install:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install with an unreachable loopback proxy, without starting the desk
+        env:
+          HTTPS_PROXY: http://127.0.0.1:7890
+          PIP_PROXY: http://127.0.0.1:7890
+        run: |
+          bash start.command --direct-install --help
+          bash start.command --help
+          .venv/bin/python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); b=p.chromium.launch(); b.close(); p.stop()'
   python:
     runs-on: ubuntu-latest
     timeout-minutes: 10

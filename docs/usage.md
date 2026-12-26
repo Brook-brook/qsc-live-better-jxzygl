@@ -2,6 +2,13 @@
 
 [返回快速上手](../README.md) · [部署与测试](development.md)
 
+## Mac 安装时代理超时怎么办
+
+如果下载 Playwright 或 Chromium 时出现 `ConnectTimeoutError`，并指向 `127.0.0.1` 的某个端口，先按 `Ctrl+C` 结束重试。旧版输出里的 `Ignoring ... win32` 只表示跳过 Windows 专用依赖。
+
+- 需要代理时，打开代理软件，检查 HTTP 或混合代理端口是否与报错中的端口一致，再运行 `bash start.command`。
+- 网络允许直接下载时，在项目目录运行 `bash start.command --direct-install`。仅安装依赖时忽略常见代理环境变量和 pip 配置文件。不会修改系统代理、清除登录或更改每周计划。安装完成后工作台仍按原设置运行，下次正常启动即可。
+
 ## 校外如何登录
 
 1. 在工作台点「WebVPN」，在新开的浏览器中完成认证。
