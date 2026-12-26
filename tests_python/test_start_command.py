@@ -36,6 +36,8 @@ esac
     def test_direct_install_only_affects_downloads(self):
         result, calls = self.launch("--direct-install", "--no-open")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("正在直连安装 Playwright（", result.stdout)
+        self.assertIn("正在直连安装 Chromium（", result.stdout)
         self.assertEqual(len(calls), 3)
         self.assertTrue(calls[0].startswith("-m pip install"))
         self.assertTrue(calls[1].startswith("-m playwright install chromium"))

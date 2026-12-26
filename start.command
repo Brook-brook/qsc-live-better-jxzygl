@@ -21,15 +21,15 @@ install_component() (
   local component="$1"
   shift
   if [ "$direct_install" = 1 ]; then
-    echo "正在直连安装 $component（仅本次安装忽略代理和 pip 配置文件）…"
+    echo "正在直连安装 ${component}（仅本次安装忽略代理和 pip 配置文件）…"
     unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY PIP_PROXY
     unset npm_config_proxy npm_config_https_proxy NPM_CONFIG_PROXY NPM_CONFIG_HTTPS_PROXY
     export NO_PROXY='*' no_proxy='*' PIP_CONFIG_FILE=/dev/null
   else
-    echo "正在安装 $component，首次下载可能需要几分钟…"
+    echo "正在安装 ${component}，首次下载可能需要几分钟…"
   fi
   if ! .venv/bin/python -m "$@"; then
-    echo "$component 安装失败，请检查上方错误。" >&2
+    echo "${component} 安装失败，请检查上方错误。" >&2
     if [ "$direct_install" = 0 ]; then
       echo "若连接本机代理超时，请检查代理是否运行和端口是否正确。网络允许直连时可运行 bash start.command --direct-install" >&2
     else
