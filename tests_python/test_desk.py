@@ -77,6 +77,49 @@ class DeskTest(unittest.TestCase):
         self.assertFalse(self.portal.mock_calls)
         self.assertFalse(self.desk.record(DAY))
 
+    def test_demo_tab_preserves_live_search_and_confirmations(self):
+        self.call("save", data=PROFILE)
+        live = self.call("live")
+        self.prepare("demo")
+        first = self.call("prepare", key=live["key"], room=live["chosen"])
+        self.prepare("demo")
+        second = self.call("advance", token=first["token"])
+        self.prepare("demo")
+        self.portal.submit.assert_not_called()
+        self.call("submit", token=second["token"])
+        self.portal.submit.assert_called_once()
+
+    def test_failed_demo_and_stale_confirmations_cannot_resume_live_form(self):
+        first = self.prepare()
+        self.portal.activity.side_effect = Pause("请核对人员")
+        retry = self.call("advance", token=first["token"])
+        self.assertEqual(retry["action"], "resume")
+        for result in (self.call("prepare", key="stale", room="301"),
+                       self.call("resume", token="wrong"), self.call("demo", day="2026-12-25")):
+            self.assertTrue(result["error"])
+            self.assertNotIn("action", result)
+            self.assertNotIn("token", result)
+        self.portal.activity.side_effect = None
+        self.assertEqual(self.call("resume", token=retry["token"])["action"], "submit")
+
+    def test_capacity_checked_before_automatic_choice_and_after_profile_edit(self):
+        old = self.call("demo")
+        self.call("save", data=dict(PROFILE, count="60"))
+        self.assertTrue(self.call("prepare", key=old["key"], room=old["chosen"])["error"])
+        self.portal.search.return_value = {"北三 301": 59, "北三 302": 60}
+        self.call("plan", plan="auto", authorize="确认每周自动提交")
+        self.desk.tick(MON)
+        self.portal.submit.assert_called_once_with(DAY, "北三 302")
+
+    def test_no_room_large_enough(self):
+        self.enable_auto()
+        self.portal.search.return_value = {"北三 301": 30}
+        self.call("save", data=dict(PROFILE, count="31"))
+        self.call("plan", plan="auto", authorize="确认每周自动提交")
+        self.desk.tick(MON)
+        self.portal.prepare.assert_not_called()
+        self.assertIn("不足 31 座", self.desk.state()["events"][0]["msg"])
+
     def test_reject_incomplete(self):
         for data in [DEFAULT, dict(PROFILE, teacherPhone="0"), dict(PROFILE, details="活动")]:
             with self.assertRaises(Pause):

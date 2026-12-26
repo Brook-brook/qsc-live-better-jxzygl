@@ -29,6 +29,14 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests_browser
 
 浏览器集成测试通过本地拦截返回模拟页面，不使用真实账号。GitHub Actions 只运行离线测试和 Go 编译，不会在 GitHub 上运行预约。
 
+### 复查双重确认流程
+
+在已安装 Chromium 的环境中执行以下命令，可在 `test-results/confirmation/` 生成浏览器操作录像。测试使用独立的临时数据库、示例人员和模拟学校接口，不读取本机工作台资料，不连接学校。画面中的真实预约按钮只操作模拟接口。Linux CI 保留该测试录像一天。
+
+```sh
+QSC_TEST_VIDEO_DIR=test-results/confirmation PYTHONPATH=src .venv/bin/python -m unittest discover -s tests_browser -p test_confirmation.py
+```
+
 ## 原有命令行演练
 
 安装 Python 3.11 或更新版本，在仓库根目录运行 `python3 --version` 确认版本。原有命令行演练仅使用 Python 标准库，无需安装第三方包。

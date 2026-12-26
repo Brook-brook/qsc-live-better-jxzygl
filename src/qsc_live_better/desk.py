@@ -84,7 +84,7 @@ class Desk:
         address = self.get("route", LOAN)
         if valid_loan(address):
             self.portal.loan_url = address
-        self.search = None
+        self.demo_search = self.search = None
         self.pending = None
 
     def get(self, k, default=None):
@@ -112,25 +112,36 @@ class Desk:
                     """)])
 
     def find(self, day, mode):
-        self.search = self.pending = None
+        # Opening another tab runs a demo automatically. It must not invalidate
+        # the live candidate list or a confirmation on the school form.
         demo = mode == "demo"
         rules = self.rules
         if demo:
             sizes = (rules.min_seats, (rules.min_seats + rules.max_seats) // 2, rules.max_seats)
             rows = {f"演练 · {rules.building} {301+i}": n for i, n in enumerate(sizes)}
         else:
+            self.search = self.pending = None
             rows = self.portal.search(str(day), mode == "manual")
             if valid_loan(self.portal.loan_url):
                 self.save("route", self.portal.loan_url)
         candidates = filter_rooms(
             (Room(k, rules.building, rules.room_type, n, {day: rules.required_periods})
              for k, n in rows.items()), rules, day)
+        count = int(self.get("profile", DEFAULT)["count"])
+        eligible = [room for room in candidates if room.seats >= count]
+        omitted = len(candidates) - len(eligible)
+        candidates = eligible
         selected = choose_room(candidates)
         key = secrets.token_hex(16)
-        self.search = (key, day, candidates, demo, time.monotonic())
+        result = (key, day, candidates, demo, time.monotonic())
+        if demo:
+            self.demo_search = result
+        else:
+            self.search = result
         return dict(key=key, rooms=[dict(name=r.room_id, seats=r.seats) for r in candidates],
                     chosen=selected.room_id if selected else "", mode=mode,
-                    msg=f"{'演练' if demo else '学校页面'} · {day} 找到 {len(candidates)} 间候选教室")
+                    msg=f"{'演练' if demo else '学校页面'} · {day} 找到 {len(candidates)} 间候选教室"
+                    + (f"，另有 {omitted} 间不足 {count} 座，已排除" if omitted else ""))
 
     def record(self, day):
         return self.db.execute("SELECT * FROM requests WHERE day=?", (str(day),)).fetchone()
@@ -151,7 +162,7 @@ class Desk:
                 self.save("plan", "off")
             self.save("filters", filters(rules))
             self.portal.rules = self.rules = rules
-            self.pending = self.search = None
+            self.demo_search = self.pending = self.search = None
             return dict(msg=f"已保存 {rules.building} · {rules.min_seats}–{rules.max_seats} 座"
                         + ("，自动提交已关闭，请重新授权" if auto else ""))
         if "filters" in body and body["filters"] != filters(self.rules):
@@ -163,7 +174,7 @@ class Desk:
                 self.save("plan", "off")
                 self.log("活动资料更改，自动提交已关闭")
             self.save("profile", body["data"])
-            self.pending = None
+            self.demo_search = self.search = self.pending = None
             return dict(msg="活动资料已保存在本机" + ("，自动提交已关闭" if auto_disabled else ""))
         if cmd in ("clear", "forget"):
             self.save("plan", "off")
@@ -171,7 +182,7 @@ class Desk:
             self.portal.loan_url = LOAN
             if cmd == "clear":
                 self.save("profile", DEFAULT)
-            self.search = self.pending = None
+            self.demo_search = self.search = self.pending = None
             self.portal.forget()
             if cmd == "forget":
                 return dict(msg="已清除学校与 WebVPN 会话并停止计划，保留活动资料与申请记录")
@@ -232,9 +243,10 @@ class Desk:
         if cmd in ("demo", "live", "manual"):
             return self.find(day, cmd)
         if cmd == "prepare":
-            if not self.search or self.search[:2] != (body["key"], day) or time.monotonic()-self.search[4] > 600:
+            search = self.demo_search if self.demo_search and self.demo_search[0] == body["key"] else self.search
+            if not search or search[:2] != (body["key"], day) or time.monotonic()-search[4] > 600:
                 raise Pause("候选列表已过期，请重新查询。")
-            _, _, rooms, demo, _ = self.search
+            _, _, rooms, demo, _ = search
             room = next((r for r in rooms if r.room_id == body["room"]), None)
             if not room:
                 raise Pause("请选择本次查询中的教室。")
@@ -284,6 +296,7 @@ class Desk:
         return dict(action=action, token=token, msg=msg)
 
     def run(self, cmd, body):
+        previous = self.pending
         try:
             out = self.act(cmd, body)
         except Pause as e:
@@ -292,7 +305,9 @@ class Desk:
             out = dict(error=True, msg="请检查日期、字段与窗口状态。")
         except Exception as e:
             out = dict(error=True, msg=f"{self.portal.stage}未完成（{type(e).__name__}）。请核对学校窗口，勿重复提交。")
-        if out.get("error") and self.pending and self.pending[0] == "resume":
+        if (out.get("error") and cmd in ("advance", "resume") and self.pending
+                and self.pending[0] == "resume" and str(self.pending[1]) == body.get("day")
+                and self.pending != previous):
             out.update(action="resume", token=self.pending[2])
         if "msg" in out:
             self.log(out["msg"])

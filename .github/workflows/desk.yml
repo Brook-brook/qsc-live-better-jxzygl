@@ -20,6 +20,15 @@ jobs:
       - run: python -m playwright install --with-deps chromium --only-shell
       - run: PYTHONPATH=src python -m unittest discover -s tests_python
       - run: PYTHONPATH=src python -m unittest discover -s tests_browser
+        env:
+          QSC_TEST_VIDEO_DIR: test-results/confirmation
+      - name: Offline confirmation flow (synthetic profile only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-confirmation
+          path: test-results/confirmation/*.webm
+          retention-days: 1
+          if-no-files-found: error
   cas-build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
