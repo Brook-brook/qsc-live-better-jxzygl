@@ -27,7 +27,9 @@ PYTHONPATH=src python3 -m unittest discover -s tests_python
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests_browser
 ```
 
-浏览器集成测试通过本地拦截返回模拟页面，不使用真实账号。GitHub Actions 只运行离线测试和 Go 编译，不会在 GitHub 上运行预约。
+浏览器集成测试通过本地拦截返回模拟页面，不使用真实账号。GitHub Actions 检查 Mac 和 Windows 启动、Python 工作台、前端脚本、TypeScript 模拟表单与 Go 编译，不会在 GitHub 上运行学校预约。
+
+其中 `test_two_mondays_with_receipts_left_open` 用临时数据库和两周的模拟时间串联查重、按日期节次查房、两张表单、提交回执和三小时后的终审核对。第二周保留第一周的回执页，并检查回执页重新出现提交按钮后会停止操作。
 
 ### 复查双重确认流程
 

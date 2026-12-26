@@ -47,6 +47,22 @@ jobs:
           path: test-results/confirmation/*.webm
           retention-days: 1
           if-no-files-found: error
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: node --check src/qsc_live_better/web/desk.js
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npx --no-install playwright install --with-deps chromium --only-shell
+      - run: npm test
   cas-build:
     runs-on: ubuntu-latest
     timeout-minutes: 10

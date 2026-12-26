@@ -5,6 +5,7 @@ import time
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
+from weakref import WeakKeyDictionary
 
 from .config import load_booking_rules
 from .session import remember, restore
@@ -645,10 +646,15 @@ def submit_control(page):
         has_text=exact("提交"))
 
 
+def submission_receipt(page):
+    return page.get_by_text(re.compile("提交成功|申请成功|办理成功")).and_(page.locator(":visible")).first
+
+
 class Portal:
     def __init__(self, directory, headless=False):
         self.directory, self.headless = directory, headless
         self.pw = self.ctx = self.page = None
+        self.receipts = WeakKeyDictionary()
         self.stage = "启动浏览器"
         self.loan_url = LOAN
         self.rules = load_booking_rules(Path(__file__).resolve().parents[2] / "config/default.json")
@@ -722,6 +728,7 @@ class Portal:
 
     def disconnected(self, *_):
         self.ctx = self.page = None
+        self.receipts.clear()
 
     def current(self, origin):
         if not self.ctx:
@@ -809,6 +816,7 @@ class Portal:
         self.prepared_room = rid
         if not self.page or not trusted(self.page, JX):
             raise Pause("教室借用页已关闭或登录失效。")
+        self.check_open_forms()
         if self.room_pages:
             verify_time(self.page, self.day)
             goto_page(self.page, self.room_pages[rid])
@@ -838,8 +846,7 @@ class Portal:
         self.stage = "打开活动申请"
         if not self.page or not trusted(self.page, JX):
             raise Pause("请返回学校借用页核对。")
-        if any(trusted(p, ONE) and "/form/" in p.url for p in self.ctx.pages):
-            raise Pause("已有活动表单窗口，请核对已有申请。")
+        self.check_open_forms()
         old = set(self.ctx.pages)
         button(self.page, "下一步").click()
         for _ in range(60):
@@ -850,8 +857,23 @@ class Portal:
                     return
         raise Pause("请核查本人借用记录，并在新窗口完成登录或确认，再点「继续填表」。")
 
+    def active_forms(self):
+        # A receipt can stay open across weeks. Only exclude the same page and
+        # URL we observed after a click, while it still shows a read-only receipt.
+        for page in self.ctx.pages if self.ctx else ():
+            if not trusted(page, ONE) or "/form/" not in page.url:
+                continue
+            if (self.receipts.get(page) == page.url and submission_receipt(page).is_visible()
+                    and not submit_control(page).count()):
+                continue
+            yield page
+
+    def check_open_forms(self):
+        if any(self.active_forms()):
+            raise Pause("已有活动表单窗口，请核对已有申请。")
+
     def form(self):
-        pages = [p for p in self.ctx.pages if trusted(p, ONE) and "/form/" in p.url] if self.ctx else []
+        pages = list(self.active_forms())
         if len(pages) != 1:
             raise Pause("请只保留本次申请对应的一个 one.zju.edu.cn 表单窗口。")
         return pages[0]
@@ -942,8 +964,12 @@ class Portal:
             "input:visible,textarea:visible").evaluate_all("els=>els.map(e=>e.value).join(' ')")
         if day not in visible or not room_in_text(room, visible):
             raise Pause("未能核对日期与教室，请在学校窗口手动核实。")
+        receipt = submission_receipt(page)
+        if receipt.is_visible():
+            raise Pause("活动页已有提交回执，请查询学校借用记录，勿重复提交。")
         unique(submit_control(page), "可见的提交按钮").click()
-        page.get_by_text(re.compile("提交成功|申请成功|办理成功")).first.wait_for(timeout=10000)
+        receipt.wait_for(timeout=10000)
+        self.receipts[page] = page.url
 
     def verify_activity(self, data, room, day):
         """Scheduled submissions require all displayed values and exact time evidence."""

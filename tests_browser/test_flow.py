@@ -1,16 +1,18 @@
 """Offline integration tests. All school traffic is intercepted, no credential input."""
 import os
+from datetime import datetime, timedelta
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from http.server import HTTPServer
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from playwright.sync_api import sync_playwright
 
 from qsc_live_better.desk import DEFAULT, Desk
 from qsc_live_better.portal import JX, ONE, LOAN, Pause, Portal, ROLES
+from qsc_live_better.schedule import BUSINESS_TIMEZONE
 from qsc_live_better.server import Handler
 from qsc_live_better.session import snapshot, read_snapshot
 
@@ -169,8 +171,7 @@ class BrowserTest(unittest.TestCase):
     def test_infoplus_single_exact_match_with_more_marker(self):
         self.exercise_infoplus(False, more=True)
 
-    def exercise_infoplus(self, full_labels, more=False):
-        address = ONE+"/infoplus/form/123/render?theme=standard"
+    def infoplus_html(self, full_labels, more=False):
         html = f"""
             <p>{PROFILE["title"]} {PROFILE["details"]} {PROFILE["phone"]}</p>
             <p>{DAY} ~ {DAY} (第11-13节)</p>
@@ -225,6 +226,11 @@ class BrowserTest(unittest.TestCase):
             for value in ("1","2"):
                 html += f'<input type="radio" name="radioList-field{code}" value="{value}">'
         html += '<input name="fieldQTXYRS"><textarea name="fieldQTXYSJXY"></textarea>'
+        return html
+
+    def exercise_infoplus(self, full_labels, more=False):
+        address = ONE+"/infoplus/form/123/render?theme=standard"
+        html = self.infoplus_html(full_labels, more)
         with tempfile.TemporaryDirectory() as tmp:
             portal = Portal(Path(tmp), headless=True)
             try:
@@ -254,6 +260,82 @@ class BrowserTest(unittest.TestCase):
                 portal.submit(DAY, "紫金港北3-101")
             finally:
                 portal.close()
+
+    def test_two_mondays_with_receipts_left_open(self):
+        """Use the real desk, portal and SQLite. Intercept every browser request."""
+        start = datetime(2026, 12, 28, 15, tzinfo=BUSINESS_TIMEZONE)
+        clock = self.enterContext(patch("qsc_live_better.desk.now", return_value=start))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        desk = Desk(root, headless=True)
+        portal = desk.portal
+        self.addCleanup(desk.db.close)
+        self.addCleanup(portal.close)
+        portal.open("about:blank")
+        cards = Path(__file__).with_name("cards.html").read_text(encoding="utf-8")
+        # Keep a single candidate so the synthetic second form is deterministic.
+        cards = cards.replace("n===2", "n===1")
+        form = self.infoplus_html(full_labels=True).replace(
+            "this.innerText='提交成功'", "fetch('/done',{method:'POST'}).then(()=>this.innerText='提交成功')")
+        submitted = []
+        queries = []
+
+        def loan_page():
+            dates = [DAY, *submitted]
+            rows = "".join(
+                f'<tr><td>紫金港北3-101</td><td>{day}</td><td>{day}</td><td>{PROFILE["title"]}</td>'
+                '<td>第11-13节</td><td>审核通过</td><td>未撤销</td></tr>' for day in dates)
+            navigation = f"""
+                <button onclick="document.getElementById('records').hidden=false">借用记录</button>
+                <section id="records" hidden><span>共 {len(dates)} 条</span>
+                <table><thead><tr><th>教室名称</th><th>开始日期</th><th>结束日期</th>
+                <th>借用事项全称</th><th>借用时间</th><th>终审状态</th><th>撤销状态</th></tr></thead>
+                <tbody>{rows}</tbody></table></section>
+                <button onclick="document.getElementById('filters').hidden=false">按日期节次借用</button>
+                <section id="filters" hidden>"""
+            content = cards.replace(DAY, target).replace(
+                "<button>下一步", f"""<button onclick="location.href='{address}'">下一步""")
+            return content.replace('<meta charset="utf-8">', navigation).replace("</html>", "</section></html>")
+
+        def offline(route):
+            url = route.request.url
+            if url == LOAN:
+                route.fulfill(content_type="text/html; charset=utf-8", body=loan_page())
+            elif url == JX + "/search":
+                queries.append(target)
+                route.fulfill(body="ok")
+            elif url == address:
+                route.fulfill(content_type="text/html; charset=utf-8", body=form.replace(DAY, target))
+            elif url == ONE + "/done" and route.request.method == "POST":
+                submitted.append(target)
+                route.fulfill(body="ok")
+            else:
+                route.abort()
+
+        portal.ctx.route("**/*", offline)
+        desk.act("save", {"data": PROFILE})
+        desk.act("plan", {"plan": "auto", "authorize": "确认每周自动提交"})
+        targets = ["2027-01-02", "2027-01-09"]
+        for week, target in enumerate(targets):
+            address = ONE + f"/infoplus/form/{week + 1}/render"
+            clock.return_value = start + timedelta(weeks=week)
+            desk.tick(clock.return_value)
+            desk.tick(clock.return_value)
+            self.assertEqual(submitted, targets[:week+1], desk.state()["events"])
+            self.assertEqual(queries, submitted)
+            self.assertEqual(desk.record(target)["state"], "已提交，待审核")
+            receipt = portal.page
+            clock.return_value += timedelta(hours=3)
+            desk.tick(clock.return_value)
+            self.assertEqual(desk.record(target)["state"], "审核通过")
+            self.assertEqual(list(portal.active_forms()), [])
+        # A submit button reappearing on the same tab makes it ambiguous again.
+        receipt.evaluate("document.body.insertAdjacentHTML('beforeend','<button>提交</button>')")
+        with self.assertRaisesRegex(Pause, "已有活动表单"):
+            portal.check_open_forms()
+        portal.page = receipt
+        with self.assertRaisesRegex(Pause, "已有提交回执"):
+            portal.submit(target, "紫金港北3-101")
+        self.assertEqual(submitted, targets)
 
     def test_select2_preloaded_and_expired_session(self):
         from qsc_live_better.portal import Pause, select_info
