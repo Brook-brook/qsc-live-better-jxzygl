@@ -4,6 +4,8 @@
 
 默认**浙大紫金港校区周六第 11–13 节的讲授型教室**。默认北三教学楼、30–100 座，教学楼和座位范围可改。
 
+[自动化定时预约教室功能产品展示](docs/自动化定时预约教室功能产品展示.mp4) · 90 秒中文字幕版，演示自动填表、每周预约和防重复提交。
+
 ## 快速启动
 
 安装 [Python 3.11 或更高版本](https://www.python.org/downloads/)，[下载项目](https://github.com/Brook-brook/qsc-live-better-jxzygl/archive/refs/heads/main.zip)并完整解压。
