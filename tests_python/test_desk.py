@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from qsc_live_better.desk import DEFAULT, Desk, saturday, validate
-from qsc_live_better.portal import Pause, check_review, trusted, JX, ONE
+from qsc_live_better.portal import Pause, Portal, check_review, trusted, JX, ONE
 from qsc_live_better.schedule import BUSINESS_TIMEZONE
 
 DAY = "2026-12-26"
@@ -159,6 +159,75 @@ class DeskTest(unittest.TestCase):
         self.assertTrue(self.call("release", confirm="bad")["error"])
         self.call("release", confirm=DAY)
         self.assertIsNone(self.desk.record(DAY))
+
+    def test_review_invalidates_old_submit_confirmation(self):
+        first = self.prepare()
+        second = self.call("advance", token=first["token"])
+        self.portal.history.return_value = "审核通过"
+        self.call("history")
+        self.assertTrue(self.call("submit", token=second["token"]).get("error"))
+        self.portal.submit.assert_not_called()
+        self.assertEqual(self.desk.record(DAY)["state"], "审核通过")
+
+    def test_resume_checks_persistent_state_before_touching_form(self):
+        first = self.prepare()
+        self.portal.activity.side_effect = Pause("请核对人员")
+        retry = self.call("advance", token=first["token"])
+        self.desk.status(DAY, "审核中")
+        self.portal.activity.reset_mock()
+        self.portal.activity.side_effect = None
+        result = self.call("resume", token=retry["token"])
+        self.assertTrue(result.get("error"))
+        self.assertNotIn("token", result)
+        self.portal.activity.assert_not_called()
+
+    def test_submit_requires_matching_durable_request(self):
+        first = self.prepare()
+        second = self.call("advance", token=first["token"])
+        with self.desk.db:
+            self.desk.db.execute("UPDATE requests SET room=? WHERE day=?", ("北三 309", DAY))
+        self.assertTrue(self.call("submit", token=second["token"]).get("error"))
+        self.portal.submit.assert_not_called()
+        self.assertEqual(self.desk.record(DAY)["state"], "待核对活动表单")
+
+    def test_unverified_recheck_clears_success_but_keeps_lock(self):
+        first = self.prepare()
+        self.call("advance", token=first["token"])
+        for result in ("未找到唯一记录", "状态待核对", TimeoutError()):
+            with self.subTest(result=result):
+                self.portal.history.side_effect = ["审核通过", result]
+                self.assertIn("预约成功", self.call("history")["msg"])
+                self.assertNotIn("预约成功", self.call("history")["msg"])
+                self.assertEqual(self.desk.state()["records"][0]["state"], "终审状态待核对")
+                self.assertTrue(self.prepare()["error"])
+
+    def test_ambiguous_history_does_not_erase_unfinished_form(self):
+        first = self.prepare()
+        self.portal.activity.side_effect = Pause("请核对人员")
+        self.call("advance", token=first["token"])
+        self.portal.history.return_value = "未找到唯一记录"
+        self.call("history")
+        self.assertEqual(self.desk.record(DAY)["state"], "待核对活动表单")
+
+    def test_conflict_scan_refuses_unreadable_or_reversed_dates(self):
+        portal = Portal(self.directory, headless=True)
+        portal.page = Mock()
+        total = Mock()
+        total.is_visible.return_value = True
+        total.inner_text.return_value = "共 1 条"
+        portal.page.get_by_text.return_value.all.return_value = [total]
+        row = {"开始日期": DAY, "结束日期": DAY, "撤销状态": "未撤销"}
+        portal.records = Mock(return_value=[row])
+        for start, end in [(DAY, DAY), ("2026/12/26", "2026/12/26"),
+                           ("2026-12-27", DAY), ("2026-12-32", "2026-12-32"),
+                           ("2026-12-25", "2026-12-27")]:
+            with self.subTest(start=start, end=end), self.assertRaises(Pause):
+                row.update(开始日期=start, 结束日期=end)
+                portal.check_conflicts(DAY)
+        row.update(撤销状态="已撤销")
+        portal.check_conflicts(DAY)
+        row.update(开始日期="2026-12-25", 结束日期="2026-12-25", 撤销状态="未撤销")
+        portal.check_conflicts(DAY)
 
     def test_disabled_and_once_a_day(self):
         self.desk.tick(MON)

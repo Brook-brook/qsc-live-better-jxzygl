@@ -209,9 +209,15 @@ class Desk:
             record = self.record(day)
             if not record:
                 raise Pause("本机无当日申请。")
+            # A failed or ambiguous refresh must not keep displaying a current
+            # approval. Leave unfinished forms and uncertain submissions locked.
+            if record["state"] == "审核通过":
+                self.status(day, "终审状态待核对")
             status = self.portal.history(str(day), record["room"], record["title"])
             if status in ("审核通过", "审核未通过", "审核中", "已撤销"):
                 self.status(day, status)
+                if self.pending and self.pending[1] == day:
+                    self.pending = None
             result = {
                 "审核通过": "终审状态为审核通过，预约成功",
                 "审核中": "终审待定，请稍后查询",
@@ -272,8 +278,21 @@ class Desk:
             _, _, _, room, _ = self.pending
             self.pending = None
             data = self.get("profile")
+            if cmd in ("resume", "submit"):
+                # An old tab may still hold an offer after a review or a state
+                # change. Claim the exact draft durably before clicking submit.
+                match = " WHERE day=? AND room=? AND title=? AND state=?"
+                values = (str(day), room, data["title"], "待核对活动表单")
+                if cmd == "resume":
+                    if not self.db.execute("SELECT 1 FROM requests" + match, values).fetchone():
+                        raise Pause("申请记录已变化，请核对学校借用记录。")
+                else:
+                    with self.db:
+                        claimed = self.db.execute("UPDATE requests SET state=?" + match,
+                                                  ("待核实提交结果", *values)).rowcount
+                    if not claimed:
+                        raise Pause("申请记录已变化，已停止提交，请核对学校借用记录。")
             if cmd == "submit":
-                self.status(day, "待核实提交结果")
                 self.portal.submit(str(day), room)
                 self.status(day, "已提交，待审核")
                 return dict(msg="收到提交回执，请稍后查询终审状态")

@@ -209,7 +209,8 @@ function refresh(cmd, extra) {
   task(async()=>{
     const r = cmd && await api(cmd,extra);
     state = await api("state"); records();
-    if (cmd==="release") reset();
+    if (cmd==="release" || (cmd==="history" && offer && extra.day===$("day").value &&
+        state.records.some(row=>row.day===extra.day && row.state!=="待核对活动表单"))) reset();
     return r;
   });
 }

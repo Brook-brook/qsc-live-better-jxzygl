@@ -2,8 +2,10 @@
 import os
 import re
 import time
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
+from weakref import WeakKeyDictionary
 
 from .config import load_booking_rules
 from .session import remember, restore
@@ -113,6 +115,31 @@ def query_button(page):
     return page.get_by_role("button", name=exact("查询"))
 
 
+def choose_date_tab(page):
+    """The default search and the date/period tab both have a 查询 button."""
+    tabs = page.get_by_text(exact("按日期节次借用")).and_(page.locator(":visible"))
+    # Older versions render the building filter directly, without a tab bar.
+    deadline = time.monotonic() + 15
+    while True:
+        require_session(page)
+        count = tabs.count()
+        if count > 1:
+            raise Pause("检测到多个「按日期节次借用」入口，请手选后查询并读取当前页。")
+        if count == 1:
+            tab = tabs.first
+            active = tab.evaluate("""el => !!el.closest(
+                '[aria-selected="true"],[aria-pressed="true"],.ant-tabs-tab-active,' +
+                '.ant-radio-button-wrapper-checked,.el-tabs__item.is-active')""")
+            if not active:
+                tab.click(timeout=5000)
+            return
+        if controls(page, "教学楼") or page.locator(".jc-box button:visible").count():
+            return
+        if time.monotonic() >= deadline:
+            raise Pause("未找到「按日期节次借用」。请在学校窗口切到该页，查询后读取当前页。")
+        page.wait_for_timeout(180)
+
+
 def wait_query(page, timeout=18):
     """Observe rendered room results, including cached responses without XHR."""
     busy = page.locator(".ant-spin-spinning:visible,.el-loading-mask:visible")
@@ -173,12 +200,16 @@ def wait_query(page, timeout=18):
 
 
 def choose_ant(field, value):
-    page = field.page
-    match = re.compile(r"^\s*" + re.escape(value) + r"(?:教室)?\s*$")
     selector = field.locator("xpath=ancestor::div[contains(@class,'ant-select-selector')][1]")
+    choose_selector(selector, value)
+
+
+def choose_selector(selector, value):
+    page = selector.page
+    match = re.compile(r"^\s*" + re.escape(value) + r"(?:教室)?\s*$")
     if selector.locator(".ant-select-selection-item").filter(has_text=match).count():
         return
-    if field.get_attribute("aria-expanded") != "true":
+    if not selector.locator('[aria-expanded="true"]').count():
         selector.click(timeout=7000)
     panel = page.locator(".ant-select-dropdown:visible").last
     panel.wait_for(timeout=8000)
@@ -193,6 +224,37 @@ def choose_ant(field, value):
         page.mouse.wheel(0, delta)
         page.wait_for_timeout(160)
     raise Pause(f"下拉框内未找到「{value}」，请手动选择。")
+
+
+def query_choice(page, label, value, timeout=5):
+    """Wait for one labelled filter. A visible Ant widget can have a hidden input."""
+    match = re.compile(r"^\s*[*＊]?\s*" + r"\s*".join(label) + r"\s*[:：]?\s*$")
+    labels = page.locator("label,.ant-form-item-label,.el-form-item__label").filter(has_text=match)
+    titles = page.locator(f'label[title="{label}"]')
+    groups = page.locator(".ant-form-item:visible,.el-form-item:visible,.form-group:visible").filter(
+        has=labels.or_(titles))
+    selectors = groups.locator(".ant-select-selector:visible")
+    deadline = time.monotonic() + timeout
+    while True:
+        require_session(page)
+        fields = controls(page, label)
+        count = selectors.count()
+        if len(fields) > 1 or count > 1 or groups.count() > 1:
+            raise Pause(f"有多个「{label}」筛选框，请在学校窗口只保留一组查房条件。")
+        if count == 1:
+            # Never choose an arbitrary control from a second form.
+            if fields and not selectors.locator("input:visible").and_(fields[0]).count():
+                raise Pause(f"「{label}」控件不唯一，请手动设置后读取当前页。")
+            return choose_selector(selectors, value)
+        if len(fields) == 1:
+            return put(fields[0], value, select=True)
+        if time.monotonic() >= deadline:
+            break
+        page.wait_for_timeout(150)
+    if page.locator("thead:visible").filter(has_text="终审状态").count():
+        raise Pause("当前显示借用记录，请切回教室借用查询页，再重新查询。")
+    raise Pause(f"未找到「{label}」筛选框。请确认已选「按日期节次借用」、选好角色和学期，"
+                "并展开查房条件。也可在学校窗口查询后读取当前页。")
 
 
 def set_time(page, day):
@@ -283,6 +345,11 @@ def collect_cards(page, manual, rules):
     if not rooms:
         raise Pause("未识别教室卡片，请确认教学楼、类型、座位数与日期。")
     return rooms, pages
+
+
+def room_in_text(room, text):
+    """Allow surrounding Chinese labels, but never match 301 inside 3010 or 301A."""
+    return re.search(r"(?<![0-9A-Za-z-])" + re.escape(room) + r"(?![0-9A-Za-z-])", text) is not None
 
 
 def check_review(rows, day, room, title):
@@ -579,10 +646,15 @@ def submit_control(page):
         has_text=exact("提交"))
 
 
+def submission_receipt(page):
+    return page.get_by_text(re.compile("提交成功|申请成功|办理成功")).and_(page.locator(":visible")).first
+
+
 class Portal:
     def __init__(self, directory, headless=False):
         self.directory, self.headless = directory, headless
         self.pw = self.ctx = self.page = None
+        self.receipts = WeakKeyDictionary()
         self.stage = "启动浏览器"
         self.loan_url = LOAN
         self.rules = load_booking_rules(Path(__file__).resolve().parents[2] / "config/default.json")
@@ -656,6 +728,7 @@ class Portal:
 
     def disconnected(self, *_):
         self.ctx = self.page = None
+        self.receipts.clear()
 
     def current(self, origin):
         if not self.ctx:
@@ -695,15 +768,17 @@ class Portal:
                 page.wait_for_timeout(900)
 
     def _query(self, page, day):
+        self.stage = "切换按日期节次借用"
+        choose_date_tab(page)
         self.stage = "等待查房页面就绪"
         query_button(page).first.wait_for(timeout=15000)
         page.locator(".ant-spin-spinning:visible,.el-loading-mask:visible").first.wait_for(
             state="hidden", timeout=12000)
         require_session(page)
         self.stage = "选择" + self.rules.building
-        fill(page, "教学楼", self.rules.building, select=True)
+        query_choice(page, "教学楼", self.rules.building)
         self.stage = "选择教室类型"
-        fill(page, "教室类型", self.rules.room_type, select=True)
+        query_choice(page, "教室类型", self.rules.room_type)
         self.stage = "填写座位数"
         fill(page, "座位数", self.rules.min_seats, self.rules.max_seats)
         self.stage = "选择日期和节次"
@@ -741,6 +816,7 @@ class Portal:
         self.prepared_room = rid
         if not self.page or not trusted(self.page, JX):
             raise Pause("教室借用页已关闭或登录失效。")
+        self.check_open_forms()
         if self.room_pages:
             verify_time(self.page, self.day)
             goto_page(self.page, self.room_pages[rid])
@@ -755,7 +831,7 @@ class Portal:
             if page.locator(".card-box input[type=checkbox]:checked").count() or active.count():
                 raise Pause("学校页面已有勾选，请先取消所有选择后再试。")
             rows[rid][1].locator("p.title").click()
-            if active.count() != 1 or rid not in active.locator("p.title").inner_text():
+            if active.count() != 1 or not room_in_text(rid, active.locator("p.title").inner_text()):
                 raise Pause("未能核对选中的教室，请在学校窗口检查。")
             page.get_by_role("button", name=exact("借用")).click()
         else:
@@ -770,8 +846,7 @@ class Portal:
         self.stage = "打开活动申请"
         if not self.page or not trusted(self.page, JX):
             raise Pause("请返回学校借用页核对。")
-        if any(trusted(p, ONE) and "/form/" in p.url for p in self.ctx.pages):
-            raise Pause("已有活动表单窗口，请核对已有申请。")
+        self.check_open_forms()
         old = set(self.ctx.pages)
         button(self.page, "下一步").click()
         for _ in range(60):
@@ -782,8 +857,23 @@ class Portal:
                     return
         raise Pause("请核查本人借用记录，并在新窗口完成登录或确认，再点「继续填表」。")
 
+    def active_forms(self):
+        # A receipt can stay open across weeks. Only exclude the same page and
+        # URL we observed after a click, while it still shows a read-only receipt.
+        for page in self.ctx.pages if self.ctx else ():
+            if not trusted(page, ONE) or "/form/" not in page.url:
+                continue
+            if (self.receipts.get(page) == page.url and submission_receipt(page).is_visible()
+                    and not submit_control(page).count()):
+                continue
+            yield page
+
+    def check_open_forms(self):
+        if any(self.active_forms()):
+            raise Pause("已有活动表单窗口，请核对已有申请。")
+
     def form(self):
-        pages = [p for p in self.ctx.pages if trusted(p, ONE) and "/form/" in p.url] if self.ctx else []
+        pages = list(self.active_forms())
         if len(pages) != 1:
             raise Pause("请只保留本次申请对应的一个 one.zju.edu.cn 表单窗口。")
         return pages[0]
@@ -815,7 +905,7 @@ class Portal:
         if self.room_pages or reopened:
             visible = page.locator("body").inner_text() + " " + page.locator(
                 "input:visible,textarea:visible").evaluate_all("els=>els.map(e=>e.value).join(' ')")
-            if (self.day not in visible or self.prepared_room not in visible
+            if (self.day not in visible or not room_in_text(self.prepared_room, visible)
                     or (reopened and not re.search(r"第\s*11\s*[-~至]\s*13\s*节", visible))):
                 raise Pause("无法匹配活动页的日期或教室，请在学校窗口核对后手动填表。")
         for key, code, label in ROLES:
@@ -872,10 +962,14 @@ class Portal:
             raise Pause("活动窗口已更换，请手动核对。")
         visible = page.locator("body").inner_text() + " " + page.locator(
             "input:visible,textarea:visible").evaluate_all("els=>els.map(e=>e.value).join(' ')")
-        if day not in visible or room not in visible:
+        if day not in visible or not room_in_text(room, visible):
             raise Pause("未能核对日期与教室，请在学校窗口手动核实。")
+        receipt = submission_receipt(page)
+        if receipt.is_visible():
+            raise Pause("活动页已有提交回执，请查询学校借用记录，勿重复提交。")
         unique(submit_control(page), "可见的提交按钮").click()
-        page.get_by_text(re.compile("提交成功|申请成功|办理成功")).first.wait_for(timeout=10000)
+        receipt.wait_for(timeout=10000)
+        self.receipts[page] = page.url
 
     def verify_activity(self, data, room, day):
         """Scheduled submissions require all displayed values and exact time evidence."""
@@ -883,7 +977,8 @@ class Portal:
         visible = page.locator("body").inner_text() + " " + page.locator(
             "input:visible,textarea:visible,select:visible").evaluate_all(
             "els=>els.map(e=>e.selectedOptions?.[0]?.text || e.value).join(' ')")
-        if not all(v in visible for v in [room, day, data["title"], data["phone"], data["details"]]):
+        if not room_in_text(room, visible) or not all(
+                v in visible for v in [day, data["title"], data["phone"], data["details"]]):
             raise Pause("活动页的教室、日期或借用信息无法完整确认，已停止自动提交。")
         if not re.search(re.escape(day) + r"\s*~\s*" + re.escape(day) + r"\s*[(（]第11-13节[)）]", visible):
             raise Pause("无法精确核对活动时段，已停止自动提交。")
@@ -905,10 +1000,18 @@ class Portal:
         counts = [int(re.search(r"\d+", x.inner_text())[0]) for x in totals.all() if x.is_visible()]
         if counts != [len(rows)] or not rows:
             raise Pause("无法核实全部借用记录，请改为人工核对。")
+        target = date.fromisoformat(day)
         for row in rows:
             if not all(row.get(k) for k in ("开始日期", "结束日期", "撤销状态")):
                 raise Pause("借用记录字段不完整，无法自动核对。")
-            if row["开始日期"] <= day <= row["结束日期"] and row["撤销状态"] != "已撤销":
+            try:
+                start = date.fromisoformat(row["开始日期"])
+                end = date.fromisoformat(row["结束日期"])
+            except (TypeError, ValueError) as exc:
+                raise Pause("无法识别借用记录日期，请改为人工核对。") from exc
+            if start > end:
+                raise Pause("借用记录起止日期异常，请改为人工核对。")
+            if start <= target <= end and row["撤销状态"] != "已撤销":
                 raise Pause("学校已有当日借用记录，未重复申请。")
 
     def records(self):
