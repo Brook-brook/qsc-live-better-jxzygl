@@ -1,6 +1,8 @@
 """The school search button can appear before its filters finish rendering."""
 import os
+import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -63,10 +65,9 @@ class FilterTest(unittest.TestCase):
 
 class DateSearchTest(unittest.TestCase):
     def test_switch_before_query_and_leave_manual_read_untouched(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             portal = Portal(Path(tmp), headless=True)
-            self.addCleanup(portal.close)
+            stack.callback(portal.close)  # Release Chromium's profile before deleting it on Windows.
             portal.open("about:blank")
             html = Path(__file__).with_name("cards.html").read_text(encoding="utf-8")
             html += """

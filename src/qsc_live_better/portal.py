@@ -2,6 +2,7 @@
 import os
 import re
 import time
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -343,6 +344,11 @@ def collect_cards(page, manual, rules):
     if not rooms:
         raise Pause("未识别教室卡片，请确认教学楼、类型、座位数与日期。")
     return rooms, pages
+
+
+def room_in_text(room, text):
+    """Allow surrounding Chinese labels, but never match 301 inside 3010 or 301A."""
+    return re.search(r"(?<![0-9A-Za-z-])" + re.escape(room) + r"(?![0-9A-Za-z-])", text) is not None
 
 
 def check_review(rows, day, room, title):
@@ -817,7 +823,7 @@ class Portal:
             if page.locator(".card-box input[type=checkbox]:checked").count() or active.count():
                 raise Pause("学校页面已有勾选，请先取消所有选择后再试。")
             rows[rid][1].locator("p.title").click()
-            if active.count() != 1 or rid not in active.locator("p.title").inner_text():
+            if active.count() != 1 or not room_in_text(rid, active.locator("p.title").inner_text()):
                 raise Pause("未能核对选中的教室，请在学校窗口检查。")
             page.get_by_role("button", name=exact("借用")).click()
         else:
@@ -877,7 +883,7 @@ class Portal:
         if self.room_pages or reopened:
             visible = page.locator("body").inner_text() + " " + page.locator(
                 "input:visible,textarea:visible").evaluate_all("els=>els.map(e=>e.value).join(' ')")
-            if (self.day not in visible or self.prepared_room not in visible
+            if (self.day not in visible or not room_in_text(self.prepared_room, visible)
                     or (reopened and not re.search(r"第\s*11\s*[-~至]\s*13\s*节", visible))):
                 raise Pause("无法匹配活动页的日期或教室，请在学校窗口核对后手动填表。")
         for key, code, label in ROLES:
@@ -934,7 +940,7 @@ class Portal:
             raise Pause("活动窗口已更换，请手动核对。")
         visible = page.locator("body").inner_text() + " " + page.locator(
             "input:visible,textarea:visible").evaluate_all("els=>els.map(e=>e.value).join(' ')")
-        if day not in visible or room not in visible:
+        if day not in visible or not room_in_text(room, visible):
             raise Pause("未能核对日期与教室，请在学校窗口手动核实。")
         unique(submit_control(page), "可见的提交按钮").click()
         page.get_by_text(re.compile("提交成功|申请成功|办理成功")).first.wait_for(timeout=10000)
@@ -945,7 +951,8 @@ class Portal:
         visible = page.locator("body").inner_text() + " " + page.locator(
             "input:visible,textarea:visible,select:visible").evaluate_all(
             "els=>els.map(e=>e.selectedOptions?.[0]?.text || e.value).join(' ')")
-        if not all(v in visible for v in [room, day, data["title"], data["phone"], data["details"]]):
+        if not room_in_text(room, visible) or not all(
+                v in visible for v in [day, data["title"], data["phone"], data["details"]]):
             raise Pause("活动页的教室、日期或借用信息无法完整确认，已停止自动提交。")
         if not re.search(re.escape(day) + r"\s*~\s*" + re.escape(day) + r"\s*[(（]第11-13节[)）]", visible):
             raise Pause("无法精确核对活动时段，已停止自动提交。")
@@ -967,10 +974,18 @@ class Portal:
         counts = [int(re.search(r"\d+", x.inner_text())[0]) for x in totals.all() if x.is_visible()]
         if counts != [len(rows)] or not rows:
             raise Pause("无法核实全部借用记录，请改为人工核对。")
+        target = date.fromisoformat(day)
         for row in rows:
             if not all(row.get(k) for k in ("开始日期", "结束日期", "撤销状态")):
                 raise Pause("借用记录字段不完整，无法自动核对。")
-            if row["开始日期"] <= day <= row["结束日期"] and row["撤销状态"] != "已撤销":
+            try:
+                start = date.fromisoformat(row["开始日期"])
+                end = date.fromisoformat(row["结束日期"])
+            except (TypeError, ValueError) as exc:
+                raise Pause("无法识别借用记录日期，请改为人工核对。") from exc
+            if start > end:
+                raise Pause("借用记录起止日期异常，请改为人工核对。")
+            if start <= target <= end and row["撤销状态"] != "已撤销":
                 raise Pause("学校已有当日借用记录，未重复申请。")
 
     def records(self):

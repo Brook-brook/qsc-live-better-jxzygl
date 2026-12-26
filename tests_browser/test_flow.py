@@ -10,7 +10,7 @@ from unittest.mock import Mock
 from playwright.sync_api import sync_playwright
 
 from qsc_live_better.desk import DEFAULT, Desk
-from qsc_live_better.portal import JX, ONE, LOAN, Portal, ROLES
+from qsc_live_better.portal import JX, ONE, LOAN, Pause, Portal, ROLES
 from qsc_live_better.server import Handler
 from qsc_live_better.session import snapshot, read_snapshot
 
@@ -127,6 +127,12 @@ class BrowserTest(unittest.TestCase):
                 portal.advance()
                 portal.activity(PROFILE)
                 self.assertEqual(portal.page.locator("#fieldQTXYRS").input_value(), "15")
+                for other in ("北三3010", "北三301A", "北三301-1"):
+                    portal.page.locator("p").evaluate("(el, value) => el.textContent = value", f"{other} {DAY}")
+                    with self.assertRaisesRegex(Pause, "日期与教室"):
+                        portal.submit(DAY, "北三301")
+                    self.assertEqual(portal.page.locator("button").inner_text(), "提交")
+                portal.page.locator("p").evaluate("(el, value) => el.textContent = value", f"北三301 {DAY}")
                 portal.submit(DAY, "北三301")
                 self.assertEqual(portal.history(DAY, "北三301", "例会"), "审核中")
                 pages[LOAN] = LOAN_HTML.replace("<td>待审核</td>", "<td>审核通过</td>")

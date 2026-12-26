@@ -19,7 +19,7 @@ class Confirmations(unittest.TestCase):
             server.address = f"127.0.0.1:{server.server_port}"
             portal = Mock()
             portal.search.return_value = {"北三 301": 30, "北三 302": 65, "北三 303": 100}
-            portal.history.side_effect = ["审核中", "审核通过"]
+            portal.history.side_effect = ["审核中", "审核通过", "未找到唯一记录"]
 
             def serve():
                 server.desk = Desk(Path(tmp), True)
@@ -115,5 +115,9 @@ class Confirmations(unittest.TestCase):
             page.get_by_role("button", name="查询审核").click()
             record.get_by_text(label, exact=False).first.wait_for()
             hold(1300)
+        page.get_by_role("button", name="查询审核").click()
+        record.get_by_text("终审状态待核对", exact=False).first.wait_for()
+        self.assertNotIn("预约成功", record.inner_text())
+        self.assertIn("解除本机防重锁", record.inner_text())
         portal.submit.assert_called_once()
         self.assertNotIn("13900000000", page.inner_text("#events"))
