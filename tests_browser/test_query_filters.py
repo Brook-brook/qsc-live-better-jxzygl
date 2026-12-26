@@ -20,7 +20,11 @@ class FilterTest(unittest.TestCase):
         html = html.replace('<label title="教学楼">教学楼 :</label>',
                             '<div class="ant-form-item-label">教 学 楼：</div>')
         html = html.replace("<input readonly class=", "<input hidden readonly class=")
-        self.page.set_content(html)
+        # The second selector has no initial text. Model the visible Ant box
+        # even when its search input is hidden.
+        self.page.set_content('<style>.ant-select-selector{min-height:32px}</style>' + html)
+        self.assertTrue(self.page.locator(".ant-select-selector").nth(1).is_visible())
+        self.assertEqual(self.page.locator(".ant-select-selector input:visible").count(), 0)
         self.page.evaluate("""() => {
             const group = document.querySelector('.ant-form-item');
             group.hidden = true;
@@ -30,6 +34,24 @@ class FilterTest(unittest.TestCase):
         query_choice(self.page, "教室类型", "讲授型")
         self.assertEqual(self.page.locator('.ant-select-selection-item').all_inner_texts(),
                          ["北三教学楼", "讲授型教室"])
+
+    def test_placeholder_only_targets_building(self):
+        self.page.set_content("""
+        <div class="ant-select-selector"><span class="ant-select-selection-placeholder">请选择校区</span></div>
+        <div class="ant-select-selector" onclick="document.querySelector('section').hidden=false">
+          <span class="ant-select-selection-placeholder">请选择教学楼</span>
+        </div>
+        <section hidden class="ant-select-dropdown">
+          <div class="ant-select-item-option" onclick="pick()">北三教学楼</div>
+        </section>
+        <script>function pick(){
+            document.querySelectorAll('.ant-select-selector')[1].innerHTML =
+                '<span class="ant-select-selection-item">北三教学楼</span>';
+            document.querySelector('section').hidden=true;
+        }</script>""")
+        query_choice(self.page, "教学楼", "北三教学楼")
+        self.assertEqual(self.page.locator(".ant-select-selector").all_inner_texts(),
+                         ["请选择校区", "北三教学楼"])
 
     def test_duplicate_filters_and_record_view_do_not_query(self):
         field = '<div class="ant-form-item"><label>教学楼</label><select><option>其他</option><option>北三教学楼</option></select></div>'

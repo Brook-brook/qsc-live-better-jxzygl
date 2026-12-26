@@ -206,7 +206,11 @@ def query_choice(page, label, value, timeout=5):
     titles = page.locator(f'label[title="{label}"]')
     groups = page.locator(".ant-form-item:visible,.el-form-item:visible,.form-group:visible").filter(
         has=labels.or_(titles))
-    selectors = groups.locator(".ant-select-selector:visible")
+    # Some compact filter bars show only a placeholder, without a label.
+    placeholder = page.locator(".ant-select-selection-placeholder:visible").filter(
+        has_text=re.compile(r"^\s*请选择\s*" + label + r"\s*$"))
+    selectors = groups.locator(".ant-select-selector:visible").or_(
+        page.locator(".ant-select-selector:visible").filter(has=placeholder))
     deadline = time.monotonic() + timeout
     while True:
         require_session(page)
