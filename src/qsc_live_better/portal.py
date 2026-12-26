@@ -113,6 +113,31 @@ def query_button(page):
     return page.get_by_role("button", name=exact("查询"))
 
 
+def choose_date_tab(page):
+    """The default search and the date/period tab both have a 查询 button."""
+    tabs = page.get_by_text(exact("按日期节次借用")).and_(page.locator(":visible"))
+    # Older versions render the building filter directly, without a tab bar.
+    deadline = time.monotonic() + 15
+    while True:
+        require_session(page)
+        count = tabs.count()
+        if count > 1:
+            raise Pause("检测到多个「按日期节次借用」入口，请手选后查询并读取当前页。")
+        if count == 1:
+            tab = tabs.first
+            active = tab.evaluate("""el => !!el.closest(
+                '[aria-selected="true"],[aria-pressed="true"],.ant-tabs-tab-active,' +
+                '.ant-radio-button-wrapper-checked,.el-tabs__item.is-active')""")
+            if not active:
+                tab.click(timeout=5000)
+            return
+        if controls(page, "教学楼") or page.locator(".jc-box button:visible").count():
+            return
+        if time.monotonic() >= deadline:
+            raise Pause("未找到「按日期节次借用」。请在学校窗口切到该页，查询后读取当前页。")
+        page.wait_for_timeout(180)
+
+
 def wait_query(page, timeout=18):
     """Observe rendered room results, including cached responses without XHR."""
     busy = page.locator(".ant-spin-spinning:visible,.el-loading-mask:visible")
@@ -206,11 +231,7 @@ def query_choice(page, label, value, timeout=5):
     titles = page.locator(f'label[title="{label}"]')
     groups = page.locator(".ant-form-item:visible,.el-form-item:visible,.form-group:visible").filter(
         has=labels.or_(titles))
-    # Some compact filter bars show only a placeholder, without a label.
-    placeholder = page.locator(".ant-select-selection-placeholder:visible").filter(
-        has_text=re.compile(r"^\s*请选择\s*" + label + r"\s*$"))
-    selectors = groups.locator(".ant-select-selector:visible").or_(
-        page.locator(".ant-select-selector:visible").filter(has=placeholder))
+    selectors = groups.locator(".ant-select-selector:visible")
     deadline = time.monotonic() + timeout
     while True:
         require_session(page)
@@ -230,7 +251,7 @@ def query_choice(page, label, value, timeout=5):
         page.wait_for_timeout(150)
     if page.locator("thead:visible").filter(has_text="终审状态").count():
         raise Pause("当前显示借用记录，请切回教室借用查询页，再重新查询。")
-    raise Pause(f"未找到「{label}」筛选框。请确认已进入教室借用页、选好角色和学期，"
+    raise Pause(f"未找到「{label}」筛选框。请确认已选「按日期节次借用」、选好角色和学期，"
                 "并展开查房条件。也可在学校窗口查询后读取当前页。")
 
 
@@ -734,6 +755,8 @@ class Portal:
                 page.wait_for_timeout(900)
 
     def _query(self, page, day):
+        self.stage = "切换按日期节次借用"
+        choose_date_tab(page)
         self.stage = "等待查房页面就绪"
         query_button(page).first.wait_for(timeout=15000)
         page.locator(".ant-spin-spinning:visible,.el-loading-mask:visible").first.wait_for(

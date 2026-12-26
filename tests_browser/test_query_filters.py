@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
-from qsc_live_better.portal import Pause, query_choice
+from qsc_live_better.portal import LOAN, JX, Portal, Pause, choose_date_tab, query_choice
 
 
 class FilterTest(unittest.TestCase):
@@ -35,24 +35,6 @@ class FilterTest(unittest.TestCase):
         self.assertEqual(self.page.locator('.ant-select-selection-item').all_inner_texts(),
                          ["北三教学楼", "讲授型教室"])
 
-    def test_placeholder_only_targets_building(self):
-        self.page.set_content("""
-        <div class="ant-select-selector"><span class="ant-select-selection-placeholder">请选择校区</span></div>
-        <div class="ant-select-selector" onclick="document.querySelector('section').hidden=false">
-          <span class="ant-select-selection-placeholder">请选择教学楼</span>
-        </div>
-        <section hidden class="ant-select-dropdown">
-          <div class="ant-select-item-option" onclick="pick()">北三教学楼</div>
-        </section>
-        <script>function pick(){
-            document.querySelectorAll('.ant-select-selector')[1].innerHTML =
-                '<span class="ant-select-selection-item">北三教学楼</span>';
-            document.querySelector('section').hidden=true;
-        }</script>""")
-        query_choice(self.page, "教学楼", "北三教学楼")
-        self.assertEqual(self.page.locator(".ant-select-selector").all_inner_texts(),
-                         ["请选择校区", "北三教学楼"])
-
     def test_duplicate_filters_and_record_view_do_not_query(self):
         field = '<div class="ant-form-item"><label>教学楼</label><select><option>其他</option><option>北三教学楼</option></select></div>'
         self.page.set_content(field * 2)
@@ -65,3 +47,51 @@ class FilterTest(unittest.TestCase):
         self.page.set_content('<button>查询</button>')
         with self.assertRaisesRegex(Pause, "展开查房条件"):
             query_choice(self.page, "教学楼", "北三教学楼", timeout=0)
+
+    def test_only_active_tab_is_used(self):
+        self.page.set_content("""
+          <button hidden>按日期节次借用</button>
+          <button role="tab" aria-selected="true" onclick="this.textContent='重复点击'">
+            <span>按日期节次借用</span>
+          </button>""")
+        choose_date_tab(self.page)
+        self.assertEqual(self.page.get_by_role("tab").inner_text(), "按日期节次借用")
+        self.page.set_content("<button>按日期节次借用</button>" * 2)
+        with self.assertRaisesRegex(Pause, "多个"):
+            choose_date_tab(self.page)
+
+
+class DateSearchTest(unittest.TestCase):
+    def test_switch_before_query_and_leave_manual_read_untouched(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            portal = Portal(Path(tmp), headless=True)
+            self.addCleanup(portal.close)
+            portal.open("about:blank")
+            html = Path(__file__).with_name("cards.html").read_text(encoding="utf-8")
+            html += """
+              <script>
+              const panel = document.createElement('section');
+              while (document.body.firstChild) panel.appendChild(document.body.firstChild);
+              panel.hidden = true;
+              document.body.appendChild(panel);
+              </script>
+              <button id="old" onclick="this.textContent='点错了'">查询</button>
+              <button id="mode" role="tab" aria-selected="false" onclick="
+                this.dataset.count = String(Number(this.dataset.count || 0) + 1);
+                this.setAttribute('aria-selected','true');
+                setTimeout(() => {old.hidden = true; panel.hidden = false}, 280)
+              ">按日期节次借用</button>"""
+            def offline(route):
+                if route.request.url == LOAN:
+                    route.fulfill(content_type="text/html; charset=utf-8", body=html)
+                elif route.request.url == JX+"/search":
+                    route.fulfill(body="ok")
+                else:
+                    route.abort()
+            portal.ctx.route("**/*", offline)
+            self.assertEqual(len(portal.search("2026-12-26")), 2)
+            self.assertEqual(len(portal.search("2026-12-26", manual=True)), 1)
+            self.assertEqual(portal.page.locator("#old").text_content(), "查询")
+            self.assertEqual(portal.page.locator("#mode").get_attribute("data-count"), "1")
+            self.assertFalse(portal.page.locator("#form").is_visible())
