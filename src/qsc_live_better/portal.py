@@ -173,12 +173,16 @@ def wait_query(page, timeout=18):
 
 
 def choose_ant(field, value):
-    page = field.page
-    match = re.compile(r"^\s*" + re.escape(value) + r"(?:教室)?\s*$")
     selector = field.locator("xpath=ancestor::div[contains(@class,'ant-select-selector')][1]")
+    choose_selector(selector, value)
+
+
+def choose_selector(selector, value):
+    page = selector.page
+    match = re.compile(r"^\s*" + re.escape(value) + r"(?:教室)?\s*$")
     if selector.locator(".ant-select-selection-item").filter(has_text=match).count():
         return
-    if field.get_attribute("aria-expanded") != "true":
+    if not selector.locator('[aria-expanded="true"]').count():
         selector.click(timeout=7000)
     panel = page.locator(".ant-select-dropdown:visible").last
     panel.wait_for(timeout=8000)
@@ -193,6 +197,37 @@ def choose_ant(field, value):
         page.mouse.wheel(0, delta)
         page.wait_for_timeout(160)
     raise Pause(f"下拉框内未找到「{value}」，请手动选择。")
+
+
+def query_choice(page, label, value, timeout=5):
+    """Wait for one labelled filter. A visible Ant widget can have a hidden input."""
+    match = re.compile(r"^\s*[*＊]?\s*" + r"\s*".join(label) + r"\s*[:：]?\s*$")
+    labels = page.locator("label,.ant-form-item-label,.el-form-item__label").filter(has_text=match)
+    titles = page.locator(f'label[title="{label}"]')
+    groups = page.locator(".ant-form-item:visible,.el-form-item:visible,.form-group:visible").filter(
+        has=labels.or_(titles))
+    selectors = groups.locator(".ant-select-selector:visible")
+    deadline = time.monotonic() + timeout
+    while True:
+        require_session(page)
+        fields = controls(page, label)
+        count = selectors.count()
+        if len(fields) > 1 or count > 1 or groups.count() > 1:
+            raise Pause(f"有多个「{label}」筛选框，请在学校窗口只保留一组查房条件。")
+        if count == 1:
+            # Never choose an arbitrary control from a second form.
+            if fields and not selectors.locator("input:visible").and_(fields[0]).count():
+                raise Pause(f"「{label}」控件不唯一，请手动设置后读取当前页。")
+            return choose_selector(selectors, value)
+        if len(fields) == 1:
+            return put(fields[0], value, select=True)
+        if time.monotonic() >= deadline:
+            break
+        page.wait_for_timeout(150)
+    if page.locator("thead:visible").filter(has_text="终审状态").count():
+        raise Pause("当前显示借用记录，请切回教室借用查询页，再重新查询。")
+    raise Pause(f"未找到「{label}」筛选框。请确认已进入教室借用页、选好角色和学期，"
+                "并展开查房条件。也可在学校窗口查询后读取当前页。")
 
 
 def set_time(page, day):
@@ -701,9 +736,9 @@ class Portal:
             state="hidden", timeout=12000)
         require_session(page)
         self.stage = "选择" + self.rules.building
-        fill(page, "教学楼", self.rules.building, select=True)
+        query_choice(page, "教学楼", self.rules.building)
         self.stage = "选择教室类型"
-        fill(page, "教室类型", self.rules.room_type, select=True)
+        query_choice(page, "教室类型", self.rules.room_type)
         self.stage = "填写座位数"
         fill(page, "座位数", self.rules.min_seats, self.rules.max_seats)
         self.stage = "选择日期和节次"
