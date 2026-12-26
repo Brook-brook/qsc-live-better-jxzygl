@@ -133,7 +133,9 @@ function draw() {
   $("live").classList.toggle("active",!demo);
   $("manual").hidden = demo;
   $("query").textContent = (dirty?"保存并":"")+(demo ? "查询模拟教室" : "查询学校教室");
-  $("help").textContent = demo ? "使用模拟数据，不连接学校，也不会提交申请。" :
+  $("help").textContent = demo ? (state.plan==="auto"
+    ? "本页仅演练。每周自动提交仍已开启，如需暂停请在「每周计划」中关闭。"
+    : "使用模拟数据，不连接学校，也不会提交申请。") :
     "查询会尝试复用上次登录。首次校外使用请点 WebVPN，进入教室借用页。若自动查询失败，可在学校窗口按相同条件查询后读取当前页。";
   $("prepare").textContent = demo ? "生成演练草稿" : "填写学校借用表单";
   $("prepare").disabled = !selected || Boolean(offer);
@@ -257,7 +259,7 @@ $("profile").onsubmit=e=>{
   e.preventDefault();
   task(async()=>{
     const r=await api("save",{data:Object.fromEntries(new FormData(e.target))});
-    if(!r.error){state=await api("state");$("plan").value=state.plan;offer=null;$("next").hidden=true;draw();tab("home");}
+    if(!r.error){state=await api("state");$("plan").value=state.plan;reset();tab("home");}
     return r;
   });
 };
@@ -270,7 +272,7 @@ $("plan").onchange=()=>task(async()=>{
   const authorize=plan==="auto" ? prompt("每周一 08:00 使用已保存的活动资料，随机选择当周六第 11–13 节的教室（"+describe(state.filters)+"），向学校提交真实申请。错过后周一当天会补跑，若现在已过 08:00，启用后可能立即提交。补跑提交后 3 小时查终审。请先手动验证。输入「确认每周自动提交」授权，取消则不启用。") : "";
   const r=await api("plan",plan==="off" ? {plan} : {plan,authorize,filters:state.filters});
   if(r.error) $("plan").value=state.plan;
-  else state.plan=$("plan").value;
+  else {state.plan=$("plan").value;draw();}
   return r;
 });
 $("forget").onclick=()=>{if(confirm("关闭学校窗口，清除学校与 WebVPN 登录并停用计划？请先保存未完成的内容。"))task(async()=>{
